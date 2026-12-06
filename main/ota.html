@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="nl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aquarea Panel bijwerken</title>
+<style>
+body{font:17px system-ui;max-width:38rem;margin:4rem auto;padding:0 1.2rem;background:#f3f6f7;color:#182c30}
+main{background:white;padding:2rem;border-radius:1rem}h1{margin-top:0}
+label{display:block;margin:1.5rem 0 .4rem}input,button{font:inherit;max-width:100%;box-sizing:border-box}
+button{margin-top:1.5rem;padding:.8rem 1rem;background:#12675b;color:white;border:0;border-radius:.5rem;cursor:pointer}
+button:disabled{opacity:.5}progress{width:100%;margin-top:1.5rem}#status{white-space:pre-wrap}
+</style>
+<main>
+<h1>Aquarea Panel bijwerken</h1>
+<p id="version">Firmwaregegevens laden…</p>
+<p>Kies de applicatiefirmware <strong>aquarea_panel.bin</strong>. Houd het paneel aangesloten tot het opnieuw is gestart.</p>
+<label for="firmware">Firmwarebestand</label>
+<input id="firmware" type="file" accept=".bin,application/octet-stream">
+<br><button id="upload" type="button">Update installeren</button>
+<progress id="progress" max="100" value="0" hidden></progress>
+<p id="status" role="status" aria-live="polite"></p>
+</main>
+<script>
+const status = document.getElementById('status');
+const button = document.getElementById('upload');
+const progress = document.getElementById('progress');
+let ready = false;
+async function loadVersion() {
+  try {
+    const response = await fetch('/api/status', {cache:'no-store'});
+    if (!response.ok) throw new Error('Status niet beschikbaar');
+    const data = await response.json();
+    ready = data.ready;
+    document.getElementById('version').textContent = `Versie ${data.version} · ${data.slot} · maximaal ${Math.floor(data.capacity / 1048576)} MiB`;
+    if (!ready) {
+      status.textContent = 'De opstartcontrole loopt nog. Probeer het over enkele seconden opnieuw.';
+      setTimeout(loadVersion, 3000);
+    } else status.textContent = 'Gereed voor een update.';
+  } catch (error) {status.textContent = error.message;}
+}
+loadVersion();
+button.addEventListener('click', () => {
+  const file = document.getElementById('firmware').files[0];
+  if (!ready) {loadVersion(); return;}
+  if (!file) {status.textContent='Kies een firmwarebestand.';return;}
+  if (!confirm('Deze update installeren en het paneel opnieuw starten?')) return;
+  button.disabled=true;progress.hidden=false;progress.value=0;
+  status.textContent='Firmware uploaden…';
+  const request = new XMLHttpRequest();
+  request.open('POST','/api/update');
+  request.timeout=150000;
+  request.setRequestHeader('Content-Type','application/octet-stream');
+  request.upload.onprogress = event => {
+    if (event.lengthComputable) progress.value = 100 * event.loaded / event.total;
+  };
+  request.onload = () => {
+    status.textContent=request.responseText;
+    if (request.status !== 202) button.disabled=false;
+    else status.textContent+=' Open deze pagina opnieuw na de herstart.';
+  };
+  request.onerror = request.ontimeout = () => {
+    status.textContent='Verbinding verbroken. Controleer na opnieuw verbinden de firmwareversie voordat je nogmaals uploadt.';
+    button.disabled=false;
+  };
+  request.send(file);
+});
+</script>
+</html>

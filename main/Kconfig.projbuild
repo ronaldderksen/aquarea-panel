@@ -1,0 +1,25 @@
+menu "Aquarea Panel"
+
+config AQUAREA_OTA_ROLLBACK
+    bool
+    default y
+    select BOOTLOADER_APP_ROLLBACK_ENABLE
+    help
+        OTA firmware must explicitly confirm a successful startup. This also
+        enables rollback for existing sdkconfig files from the original demo.
+
+config AQUAREA_WIFI_SSID
+    string "Wi-Fi SSID"
+    default ""
+    help
+        Name of your 2.4 GHz Wi-Fi network. Empty disables networking; the
+        graphical demo can still be built and started without credentials.
+
+config AQUAREA_WIFI_PASSWORD
+    string "Wi-Fi password"
+    default ""
+    help
+        WPA2/WPA3 password (8-63 bytes, or a 64-digit hexadecimal PSK).
+        This configuration is embedded in the firmware; do not commit secrets.
+
+endmenu

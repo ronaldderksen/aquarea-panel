@@ -1,0 +1,99 @@
+"""Exercise upload.sh against a local HTTP stub; never contact a real board."""
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+
+
+class UploadScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="aquarea-curl-test-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.script = self.root / "upload.sh"
+        shutil.copy2(Path(__file__).resolve().parents[1] / "upload.sh", self.script)
+        self.firmware = self.root / "build/aquarea_panel.bin"
+        self.firmware.parent.mkdir()
+        self.data = bytes(range(256)) * 16
+        self.firmware.write_bytes(self.data)
+        # A successful upload must not call any firmware build tool.
+        tools = self.root / "bin"
+        tools.mkdir()
+        for path in [tools / "idf.py", tools / "cmake", tools / "ninja", self.root / "build.sh"]:
+            path.write_text("#!/bin/sh\necho BUILD_SHOULD_NOT_RUN >&2\nexit 99\n")
+            path.chmod(0o755)
+        self.environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"])
+
+    def invoke(self, *arguments):
+        return subprocess.run(
+            [str(self.script), *arguments], cwd="/tmp", env=self.environment,
+            capture_output=True, text=True, timeout=10,
+        )
+
+    def serve(self, status):
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                requests.append((self.path, self.headers.get("Content-Type"),
+                                 self.rfile.read(int(self.headers["Content-Length"]))))
+                body = b"test-response"
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, requests
+
+    def test_raw_upload_without_build_from_another_directory(self):
+        server, requests = self.serve(202)
+        result = self.invoke(f"127.0.0.1:{server.server_port}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [("/api/update", "application/octet-stream", self.data)])
+        self.assertIn("test-response", result.stdout)
+        self.assertIn("Update geaccepteerd", result.stdout)
+        self.assertEqual(self.firmware.read_bytes(), self.data)
+
+    def test_http_error_is_returned_without_retry(self):
+        server, requests = self.serve(400)
+        result = self.invoke(f"http://127.0.0.1:{server.server_port}/")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(requests), 1)
+        self.assertIn("test-response", result.stdout)
+        self.assertNotIn("Update geaccepteerd", result.stdout)
+
+    def test_other_success_status_is_not_accepted(self):
+        server, requests = self.serve(200)
+        result = self.invoke(f"http://127.0.0.1:{server.server_port}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(requests), 1)
+        self.assertIn("Onverwachte HTTP-status: 200", result.stderr)
+
+    def test_missing_firmware_does_not_build(self):
+        self.firmware.unlink()
+        result = self.invoke("127.0.0.1:1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Geen leesbare firmware", result.stderr)
+        self.assertNotIn("BUILD_SHOULD_NOT_RUN", result.stderr)
+        self.assertFalse(self.firmware.exists())
+
+    def test_help_and_missing_argument(self):
+        self.assertEqual(self.invoke("--help").returncode, 0)
+        self.assertEqual(self.invoke().returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
