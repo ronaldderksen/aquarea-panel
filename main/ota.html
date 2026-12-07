@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="nl">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Aquarea Panel bijwerken</title>
+<title>Update Aquarea Panel</title>
 <style>
 body{font:17px system-ui;max-width:38rem;margin:4rem auto;padding:0 1.2rem;background:#f3f6f7;color:#182c30}
 main{background:white;padding:2rem;border-radius:1rem}h1{margin-top:0}
@@ -11,12 +11,12 @@ button{margin-top:1.5rem;padding:.8rem 1rem;background:#12675b;color:white;borde
 button:disabled{opacity:.5}progress{width:100%;margin-top:1.5rem}#status{white-space:pre-wrap}
 </style>
 <main>
-<h1>Aquarea Panel bijwerken</h1>
-<p id="version">Firmwaregegevens laden…</p>
-<p>Kies de applicatiefirmware <strong>aquarea_panel.bin</strong>. Houd het paneel aangesloten tot het opnieuw is gestart.</p>
-<label for="firmware">Firmwarebestand</label>
+<h1>Update Aquarea Panel</h1>
+<p id="version">Loading firmware information…</p>
+<p>Select the application firmware <strong>aquarea_panel.bin</strong>. Keep the panel connected to power until it has restarted.</p>
+<label for="firmware">Firmware file</label>
 <input id="firmware" type="file" accept=".bin,application/octet-stream">
-<br><button id="upload" type="button">Update installeren</button>
+<br><button id="upload" type="button">Install update</button>
 <progress id="progress" max="100" value="0" hidden></progress>
 <p id="status" role="status" aria-live="polite"></p>
 </main>
@@ -28,24 +28,24 @@ let ready = false;
 async function loadVersion() {
   try {
     const response = await fetch('/api/status', {cache:'no-store'});
-    if (!response.ok) throw new Error('Status niet beschikbaar');
+    if (!response.ok) throw new Error('Status unavailable');
     const data = await response.json();
     ready = data.ready;
-    document.getElementById('version').textContent = `Versie ${data.version} · ${data.slot} · maximaal ${Math.floor(data.capacity / 1048576)} MiB`;
+    document.getElementById('version').textContent = `Version ${data.version} · ${data.slot} · up to ${Math.floor(data.capacity / 1048576)} MiB`;
     if (!ready) {
-      status.textContent = 'De opstartcontrole loopt nog. Probeer het over enkele seconden opnieuw.';
+      status.textContent = 'Startup checks are still running. Try again in a few seconds.';
       setTimeout(loadVersion, 3000);
-    } else status.textContent = 'Gereed voor een update.';
+    } else status.textContent = 'Ready to update.';
   } catch (error) {status.textContent = error.message;}
 }
 loadVersion();
 button.addEventListener('click', () => {
   const file = document.getElementById('firmware').files[0];
   if (!ready) {loadVersion(); return;}
-  if (!file) {status.textContent='Kies een firmwarebestand.';return;}
-  if (!confirm('Deze update installeren en het paneel opnieuw starten?')) return;
+  if (!file) {status.textContent='Select a firmware file.';return;}
+  if (!confirm('Install this update and restart the panel?')) return;
   button.disabled=true;progress.hidden=false;progress.value=0;
-  status.textContent='Firmware uploaden…';
+  status.textContent='Uploading firmware…';
   const request = new XMLHttpRequest();
   request.open('POST','/api/update');
   request.timeout=150000;
@@ -56,10 +56,10 @@ button.addEventListener('click', () => {
   request.onload = () => {
     status.textContent=request.responseText;
     if (request.status !== 202) button.disabled=false;
-    else status.textContent+=' Open deze pagina opnieuw na de herstart.';
+    else status.textContent+=' Reopen this page after the restart.';
   };
   request.onerror = request.ontimeout = () => {
-    status.textContent='Verbinding verbroken. Controleer na opnieuw verbinden de firmwareversie voordat je nogmaals uploadt.';
+    status.textContent='Connection lost. After reconnecting, check the firmware version before uploading again.';
     button.disabled=false;
   };
   request.send(file);

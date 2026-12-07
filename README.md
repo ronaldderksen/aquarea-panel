@@ -1,266 +1,270 @@
 # Aquarea Panel
 
-Zelfstandig ESP-IDF-project op basis van de officiële Waveshare LVGL 9-demo
-voor de **ESP32-P4-WIFI6-Touch-LCD-4B** (artikelnummer 31416, 720 × 720).
+Build your own firmware for a Waveshare touchscreen panel on **Linux or macOS**.
+You can build the firmware without connecting a board.
 
-De firmware start de LVGL-benchmark, zet de schermhelderheid op 50% en kan via
-wifi een lokale OTA-uploadpagina aanbieden. MQTT, HeishaMon en een eigen
-thermostaatinterface zijn nog niet toegevoegd. Versie 1 krijgt actuele waarden en
-bediening; historie en historische grafieken blijven bij Homey.
+This project is still in development. It currently runs a graphics demo with
+Wi-Fi and, on the P4, wireless firmware updates. Heat pump controls and HeishaMon
+integration are not available yet.
 
-## Ontwikkelomgeving
+## Choose your board
 
-- ESP-IDF **v6.1.1**, met de tools voor `esp32p4` geïnstalleerd.
-- Python-omgeving van ESP-IDF, hier aangemaakt met Python 3.13.
-- Board Manager-helper **esp-bmgr-assist 0.8.4**.
-- Internet voor het downloaden van componenten bij de eerste build.
+| Board | Build profile | Screen | Firmware updates |
+| --- | --- | --- | --- |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (31416) | `p4` | 720 × 720 | USB and Wi-Fi |
+| Waveshare ESP32-S3-Touch-LCD-4B (32052) | `s3` | 480 × 480 | USB only |
 
-Het board hoeft niet aangesloten te zijn om te compileren.
+Use the profile that matches your board. The firmware files are not interchangeable.
+The P4 preset is for chip revision **3.0 or newer**; check your board before flashing.
 
-## Eerste build op deze Mac
+## 1. Prepare your computer
 
-Activeer ESP-IDF en ga naar dit project:
+You need an internet connection and **ESP-IDF v6.1.1**, Espressif's firmware build
+tools. Python **3.10 or later** is required; Python 3.13 has been tested.
+
+Follow the instructions for your operating system below. If you already have
+ESP-IDF v6.1.1 installed, you can use that installation and skip its download.
+
+### macOS
+
+Install Apple's command-line tools if they are not already installed:
 
 ```bash
-source /Users/ronald/Projects/git/esp32/esp-idf/export.sh
-cd /Users/ronald/Projects/git/esp32/aquarea-panel
-idf.py --version
+xcode-select --install
 ```
 
-Installeer de helper in de actieve ESP-IDF Python-omgeving en genereer de
-boardconfiguratie:
+Install [Homebrew](https://brew.sh/) if needed, then run:
+
+```bash
+brew install python@3.13 cmake ninja dfu-util
+```
+
+### Ubuntu or Debian Linux
+
+```bash
+sudo apt update
+sudo apt install git wget build-essential flex bison gperf python3 python3-pip \
+  python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0 curl
+```
+
+Check that `python3 --version` reports 3.10 or later. Older distributions may
+need a newer Python installed separately.
+
+### Rocky Linux 9
+
+Install Python 3.13 alongside the system Python, plus the build tools:
+
+```bash
+sudo dnf install dnf-plugins-core epel-release
+sudo dnf config-manager --set-enabled crb
+sudo dnf install python3.13 python3.13-pip git wget gcc gcc-c++ make flex bison \
+  gperf cmake ninja-build ccache libffi-devel openssl-devel dfu-util libusb1 curl
+```
+
+Check with `python3.13 --version`. The regular `python` command can remain on 3.9.
+If the ESP-IDF scripts offer to install Python 3.11 or 3.12, answer **N**; they
+will continue looking for 3.13. To suppress those prompts in the current Bash
+session, run `unset -f command_not_found_handle`.
+
+For other Linux distributions, follow
+[Espressif's Linux and macOS setup guide](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/linux-macos-setup-legacy.html).
+Python 3.13 for Rocky Linux 9 is provided by
+[EPEL](https://developers.redhat.com/articles/2025/09/22/install-python-313-red-hat-enterprise-linux-epel).
+
+## 2. Get the project and ESP-IDF
+
+Clone or download **this repository** into a folder named `aquarea-panel`.
+The examples below place it at `~/esp/aquarea-panel`. If you download a ZIP,
+extract it and rename the extracted folder to `aquarea-panel`.
+
+Download ESP-IDF next to it:
+
+```bash
+mkdir -p "$HOME/esp"
+cd "$HOME/esp"
+git clone --branch v6.1.1 --recursive https://github.com/espressif/esp-idf.git
+```
+
+Your folders should now look like this:
+
+```text
+esp/
+├── aquarea-panel/
+└── esp-idf/
+```
+
+You can use any folder location. Keeping these two folders next to each other
+lets the build script find ESP-IDF automatically. If ESP-IDF is elsewhere,
+activate that installation before building.
+
+Install the tools for both boards once:
+
+```bash
+cd "$HOME/esp/esp-idf"
+./install.sh esp32p4,esp32s3
+source ./export.sh
+```
+
+This downloads the tools for your computer and creates a local Python environment.
+You do not need to replace your system Python or install Python packages with sudo.
+
+## 3. Choose a build profile
+
+Go to the project folder and choose **one** profile:
+
+```bash
+cd "$HOME/esp/aquarea-panel"
+profile=p4
+```
+
+For the S3, use `profile=s3` instead. Keep using the same terminal for the
+following steps.
+
+**P4 only:** install the board helper and generate the board settings once:
 
 ```bash
 python -m pip install "esp-bmgr-assist==0.8.4"
-idf.py bmgr -b esp32_p4_wifi6_touch_lcd_4b
+idf.py -C targets/p4 -B "$PWD/build/p4" bmgr -b esp32_p4_wifi6_touch_lcd_4b
 ```
 
-Selecteer bij een nieuwe checkout het target en bouw de firmware:
+The first run downloads the required components. The **S3 skips this step**.
+Run the P4 board generator before entering your Wi-Fi settings; running it again
+can reset your local configuration.
+
+## 4. Set up Wi-Fi (optional)
+
+If you want Wi-Fi, open the settings:
 
 ```bash
-idf.py set-target esp32p4
-idf.py build
+idf.py -C "targets/$profile" -B "$PWD/build/$profile" menuconfig
 ```
 
-`set-target` is alleen nodig bij de eerste configuratie. Het kan bestaande
-build- en configuratiebestanden opnieuw aanmaken; gebruik voor gewone volgende
-builds alleen `idf.py build`.
+Open **Aquarea Panel**, enter your **Wi-Fi SSID** and **Wi-Fi password**, then
+save and exit. Use a 2.4 GHz WPA2/WPA3 network.
 
-Resultaten:
+You can leave the SSID empty to build and run the graphics demo without Wi-Fi.
+Your Wi-Fi details are saved locally for the selected board and included in its
+firmware. Do not share a firmware file containing your personal credentials.
 
-- `build/aquarea_panel.bin`: applicatiefirmware.
-- `build/aquarea_panel.elf`: executable met debuginformatie.
-- `build/bootloader/bootloader.bin`: bootloader.
-- `build/partition_table/partition-table.bin`: partitietabel.
-- `build/ota_data_initial.bin`: initiële selectiegegevens voor OTA.
-- `build/flash_args`: de bij deze build horende flashparameters.
-
-## Volgende builds
-
-Vanuit de projectmap:
+## 5. Build the firmware
 
 ```bash
-./build.sh
+./build.sh "$profile"
 ```
 
-Dit script activeert ESP-IDF op deze Mac en voert `idf.py build` uit.
-Het wisselt zelf naar de projectmap, zodat je het ook vanaf een andere map kunt
-aanroepen. Dezelfde stappen handmatig in een nieuwe Terminal:
+The first build takes longer because it downloads and compiles dependencies.
+When it finishes, look for **Project build complete**.
+
+Your firmware is here:
+
+| Profile | Application firmware |
+| --- | --- |
+| P4 | `build/p4/aquarea_panel.bin` |
+| S3 | `build/s3/aquarea_panel_s3.bin` |
+
+For later builds, you can also use `./build.sh p4` or `./build.sh s3` directly.
+Running `./build.sh` without an argument builds the P4.
+
+In a new terminal, activate ESP-IDF again before using `idf.py` or `menuconfig`:
 
 ```bash
-source /Users/ronald/Projects/git/esp32/esp-idf/export.sh
-cd /Users/ronald/Projects/git/esp32/aquarea-panel
-idf.py build
+source "$HOME/esp/esp-idf/export.sh"
+cd "$HOME/esp/aquarea-panel"
+profile=p4
 ```
 
-Op een andere computer vervang je de paden door die van je eigen checkouts.
+Change the paths and profile if needed. The build script accepts an activated
+ESP-IDF installation through `IDF_PATH`; it does not depend on these example paths.
 
-## Wifi en OTA instellen
+## Install on your board over USB
 
-Activeer ESP-IDF, open de projectmap en voer uit:
+The first installation requires USB. Connect the correct board with a USB data
+cable, then list the available serial ports:
 
 ```bash
-idf.py menuconfig
+python -m serial.tools.list_ports
 ```
 
-Open **Aquarea Panel** en vul in:
+Typical names are `/dev/cu.usbmodem...` on macOS and `/dev/ttyACM0` or
+`/dev/ttyUSB0` on Linux. Unplug and reconnect the board to identify its port.
 
-- **Wi-Fi SSID**: je 2,4 GHz-netwerk.
-- **Wi-Fi password**: het WPA2/WPA3-wachtwoord.
+With `profile` set to your board, replace `YOUR_PORT` below with the actual port:
 
-Sla op en bouw opnieuw met `./build.sh`. Deze waarden staan in de genegeerde
-lokale `sdkconfig` en worden in de firmware opgenomen. Deel geen firmware met
-persoonlijke inloggegevens. Met een lege SSID blijft de demo bruikbaar zonder
-netwerk. De updatepagina start zodra wifi is geconfigureerd en heeft op verzoek
-geen OTA-wachtwoord.
+```bash
+idf.py -C "targets/$profile" -B "$PWD/build/$profile" -p YOUR_PORT flash monitor
+```
 
-Wifi gebruikt ESP-Hosted **3.0.10** en ESP-WiFi-Remote **1.6.5**, overeenkomstig
-het dependencybestand van het Waveshare-wifivoorbeeld. De SDIO-configuratie
-selecteert CMD=19, CLK=18, D0=14, D1=15, D2=16, D3=17 en C6-reset=54,
-overeenkomstig het meegeleverde schema. De firmware op de fysieke C6 moet bij
-deze hoststack passen; dit is nog niet op een board geverifieerd. De P4-update
-vervangt geen C6-firmware.
+This installs the matching application, bootloader, and partition table, then
+shows the device logs. Flashing replaces the existing firmware. Exit the log
+monitor with **Ctrl+]**.
 
-## OTA gebruiken
+Both profiles compile successfully on macOS. Display, touch, and networking
+still need physical board validation; a successful build does not prove that
+those features work on your hardware.
 
-De **eerste installatie van deze OTA-basis vereist USB**, inclusief de nieuwe
-bootloader en partitietabel. De oude demo kan deze overstap niet via wifi maken.
-De storage-partitie verhuist; stel eventuele bestaande bestanden eerst veilig.
-Er wordt hier niet automatisch een apparaat geflasht, gewist of geformatteerd.
+## Update a P4 over Wi-Fi
 
-Na configuratie en installatie:
+After the first USB installation with Wi-Fi configured:
 
-1. Bekijk de seriële logs voor `Updatepagina: http://<ip-adres>/`.
-2. Open dit adres op je Mac op hetzelfde lokale netwerk.
-3. Wacht tot de opstartcontrole gereed is en kies
-   `build/aquarea_panel.bin` uit de nieuwe build.
-4. Klik op **Update installeren** en bevestig. Upload geen bootloader,
-   partitietabel of samengevoegde flashimage.
-5. Na een geslaagde upload herstart het paneel. Open de pagina opnieuw om de
-   versie en het actieve slot te controleren. Verhoog `PROJECT_VER` in
-   `CMakeLists.txt` voor een herkenbaar nieuw versienummer.
+1. Find `Update page: http://.../` in the device logs.
+2. Open that address in a browser on the same local network.
+3. Wait until the page says it is ready.
+4. Select `build/p4/aquarea_panel.bin` and click **Install update**.
+5. Keep the panel powered until it restarts, then reopen the page to check its version.
 
-### Uploaden met curl
+The update page has no password. Use it on a trusted local network. Upload only
+the P4 application file, not a bootloader or partition table. The S3 does not
+support Wi-Fi updates.
 
-Vanuit de projectmap kun je dezelfde upload zonder browser doen:
+Alternatively, upload an already built P4 image from the terminal:
 
 ```bash
 ./upload.sh 192.168.1.50
 ```
 
-Vervang het adres door dat van het paneel. Een volledig webadres mag ook:
+Replace the address with your panel's address. This command uploads the existing
+firmware; it does not build it. If an upload is interrupted, reconnect and check
+the firmware version before trying again.
+
+## Common questions
+
+**ESP-IDF cannot be found**
+
+Run `source /path/to/esp-idf/export.sh`, using your own installation path.
+Check `idf.py --version`; it should report v6.1.1.
+
+**The `bmgr` command is missing**
+
+Activate ESP-IDF and run `python -m pip install "esp-bmgr-assist==0.8.4"` again.
+Then retry the P4 board generation command from the project folder.
+
+**Linux reports “permission denied” for the USB port**
+
+Your account needs access to the serial port. On Ubuntu, Debian, and Rocky Linux,
+this is usually the `dialout` group:
 
 ```bash
-./upload.sh http://192.168.1.50
+sudo usermod -aG dialout "$USER"
 ```
 
-Dit script uploadt uitsluitend de meest recente standaardbuild uit
-`build/aquarea_panel.bin`. Het start geen build en activeert ESP-IDF niet.
-Het werkt ook wanneer je het vanuit een andere map aanroept. Ontbreekt het
-bestand, dan stopt het script. HTTP-fouten, verbindingsfouten en time-outs geven
-een foutstatus terug. Een upload wordt alleen als geaccepteerd gemeld bij
-`202 Accepted`; er wordt niet automatisch opnieuw geprobeerd of geredirect.
+Log out and back in before trying again. See
+[Espressif's serial connection guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/get-started/establish-serial-connection.html)
+if your distribution uses a different group or the port does not appear.
 
-Het HTTP-endpoint streamt maximaal één appslot (8 MiB), met 4 KiB werkbuffer,
-een ontvangtijdslimiet van 15 seconden per geblokkeerde read en een totale
-uploadtermijn van 120 seconden. Het accepteert alleen een P4-applicatie met
-projectnaam `aquarea_panel` en een aangehechte SHA-256. ESP-IDF controleert
-vervolgens het gehele image. Pas daarna wordt het opstartslot veranderd.
-Een mislukte upload wordt afgebroken zonder het actieve firmwareslot te wissen.
-Firmware/checksumcontrole is geen cryptografische handtekening van de maker.
+**Can I build on both a Mac and a Linux computer?**
 
-De pagina gebruikt **HTTP zonder wachtwoord**. Apparaten die het paneel over
-het lokale netwerk kunnen bereiken, kunnen firmware uploaden. De server staat
-geen cross-origin toegang toe en accepteert alleen ruwe binaire uploads.
+Yes. Install ESP-IDF's tools separately on each computer. Share the source files,
+configuration defaults, and `dependencies.lock` files, but keep `build/`,
+`managed_components/`, generated `components/gen_bmgr_codes/`, and local
+`sdkconfig` files separate. Set up Wi-Fi on each computer as needed.
 
-### Opstartcontrole en rollback
+## License and credits
 
-Bootloader-rollback is ingeschakeld, ook bij bestaande sdkconfig-bestanden van
-de demo. De nieuwe firmware wordt pas bevestigd nadat minimaal 30 seconden
-zijn verstreken, de LVGL-timer nog loopt en, bij geconfigureerde wifi,
-een IP-adres is verkregen. Tot die tijd worden nieuwe uploads geweigerd.
+This project is based on Waveshare's
+[P4 LVGL example](https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4B/tree/642bb78010b6a5782d3ee88fefcb08206391db9e/examples/esp-idf/lvgl-v9)
+and [S3 LVGL example](https://github.com/waveshareteam/ESP32-S3-Touch-LCD-4B/tree/main/examples/esp-idf/02_lvgl_demo_v9).
+The copied P4 board support comes from the same P4 repository's
+`examples/factory/components/esp32_p4_wifi6_touch_lcd_4b/` directory.
 
-Een mislukte lokale initialisatie of ontbrekende GUI-heartbeat na 60 seconden
-leidt bij een pending OTA tot een poging om terug te vallen op het vorige slot.
-Als een nieuwe firmware vóór bevestiging crasht of wordt gereset, kiest de
-bootloader de vorige geldige firmware, mits die beschikbaar is. Wifi-uitval
-alleen veroorzaakt geen geforceerde rollback: verbinden wordt met backoff
-herhaald en de bevestiging wacht op herstel. Aanhoudende C6-transportfouten
-kunnen volgens de ESP-Hosted-configuratie wel een systeemreset veroorzaken.
-
-Dit is een opstartcontrole, geen garantie dat iedere latere functie werkt.
-Op de allereerste USB-installatie bestaat nog geen vorige werkende OTA-versie.
-NVS en storage staan buiten de appslots en worden bij een normale app-OTA niet
-gewist. Latere wijzigingen van opslagformaten moeten met rollback compatibel zijn.
-
-## OTA testen zonder board
-
-```bash
-python3 tests/test_ota_upload.py
-python3 tests/test_upload_script.py
-```
-
-Deze hosttests compileren de echte uploadflow met gesimuleerde transport- en
-flashcallbacks en AddressSanitizer/UndefinedBehaviorSanitizer. Ze testen TCP-
-fragmentatie, voortijdige EOF/time-outs, schrijffouten, verificatiefouten,
-slotselectie en grootte-/tijdslimieten. Ze emuleren geen
-ESP-flash, ESP-IDF-imagevalidatie, HTTP-server, wifi of bootloader.
-De curl-scripttests gebruiken een lokale HTTP-stub en controleren de exacte
-bestandsoverdracht, HTTP-fouten, ontbrekende firmware en dat er niet wordt gebouwd.
-
-ESP-IDF-builds en hosttests zijn uitgevoerd op macOS arm64. Echte browserupload,
-C6-wifi, stroomonderbreking en rollback moeten nog op de fysieke hardware worden
-getest. De uploadpagina is in Chrome visueel gecontroleerd en interactief getest
-met een gesimuleerde HTTP-API; dit bewijst geen werking van de ESP HTTP-server.
-
-## Hardwareconfiguratie en flashen
-
-Het target is `esp32p4`. De gecombineerde standaardinstellingen selecteren
-siliciumrevisie **v3.0 of nieuwer** en 32 MB flash. Het boardpackage overschrijft
-de PSRAM-standaard naar **200 MHz**. Dit is een buildprofiel; de revisie van het
-nog te ontvangen board is niet vastgesteld.
-Controleer vóór flashen de werkelijke chiprevisie, schermvariant en seriële
-poort, en gebruik daarvoor een passende configuratie. Forceer geen firmware
-die de chiprevisie niet ondersteunt.
-
-Na deze controle kun je vanuit de projectmap flashen en logs bekijken:
-
-```bash
-idf.py -p /dev/cu.JOUW_POORT flash monitor
-```
-
-Vervang de poortnaam. Flashen schrijft ook de bijbehorende bootloader,
-partitietabel en applicatie; houd rekening met de bestaande apparaatinhoud.
-Een losse applicatie-bin is niet voldoende voor een eerste volledige installatie.
-Verlaat de monitor met `Ctrl+]`.
-
-## Opbouw en afhankelijkheden
-
-- `main/main.c`: Waveshare-demo met OTA-start en LVGL-heartbeat.
-- `main/panel_ota.c`: wifi, HTTP-server, imagecontrole en opstartbevestiging.
-- `main/ota_upload.c`: geteste transportonafhankelijke uploadflow.
-- `main/ota.html`: lokale firmware-uploadpagina.
-- `main/Kconfig.projbuild`: wifi/OTA-instellingen en rollbackselectie.
-- `main/idf_component.yml`: componentafhankelijkheden.
-- `components/esp32_p4_wifi6_touch_lcd_4b/`: meegekopieerde Waveshare BSP.
-- `sdkconfig.defaults.common` en `sdkconfig.defaults`: standaardconfiguratie.
-- `partitions.csv`: twee appslots met OTA-selectiegegevens.
-- `dependencies.lock`: door Component Manager vastgelegde dependencyversies;
-  bewaar dit bestand in Git voor herhaalbare builds.
-
-De boardpackage `waveshare/waveshare_boards` staat vast op 0.3.9, LVGL op
-9.3.0 en de LVGL-adapter op 0.6.3. Component Manager downloadt de aanvullende
-componenten. Dit project gebruikt geen relatieve verwijzingen naar de andere
-Waveshare- of Brookesia-checkouts in `../`.
-
-`build/`, `managed_components/`, `components/gen_bmgr_codes/` en de lokale
-`sdkconfig` zijn gegenereerd en worden niet in Git opgenomen.
-
-## Partitie-indeling
-
-De partitietabel staat op `0x10000`; flashgrootte is 32 MiB.
-
-| Naam | Start | Grootte | Functie |
-| --- | --- | --- | --- |
-| nvs | 0x11000 | 24 KiB | Instellingen |
-| otadata | 0x17000 | 8 KiB | Selectie van opstartslot |
-| phy_init | 0x19000 | 4 KiB | PHY-configuratie |
-| ota_0 | 0x20000 | 8 MiB | Applicatieslot A |
-| ota_1 | 0x820000 | 8 MiB | Applicatieslot B |
-| storage | 0x1020000 | 7 MiB | SPIFFS-bestanden |
-| reserve | 0x1720000 | 8,875 MiB | Niet toegewezen |
-
-## Herkomst
-
-Bron: <https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4B>,
-commit `642bb78010b6a5782d3ee88fefcb08206391db9e`:
-
-- `examples/esp-idf/lvgl-v9/`;
-- `examples/esp-idf/common/sdkconfig.defaults`;
-- `examples/factory/components/esp32_p4_wifi6_touch_lcd_4b/`.
-
-Voor deze zelfstandige kopie zijn de CMake-paden en projectnaam aangepast en
-is het boardpackage vastgezet. De BSP-broncode is behouden. De demo-opstartcode
-is uitgebreid met OTA en een GUI-heartbeat; de LVGL-benchmark zelf blijft behouden.
-De oorspronkelijke Apache-2.0-licentie staat in `LICENSE`; externe componenten
-behouden hun eigen licenties.
+See [LICENSE](LICENSE) for the Apache-2.0 license. Third-party components retain
+their own licenses. Project documentation and application text are in English.

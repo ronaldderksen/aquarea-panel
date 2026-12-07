@@ -17,8 +17,8 @@ class UploadScriptTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.script = self.root / "upload.sh"
         shutil.copy2(Path(__file__).resolve().parents[1] / "upload.sh", self.script)
-        self.firmware = self.root / "build/aquarea_panel.bin"
-        self.firmware.parent.mkdir()
+        self.firmware = self.root / "build/p4/aquarea_panel.bin"
+        self.firmware.parent.mkdir(parents=True)
         self.data = bytes(range(256)) * 16
         self.firmware.write_bytes(self.data)
         # A successful upload must not call any firmware build tool.
@@ -64,7 +64,7 @@ class UploadScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(requests, [("/api/update", "application/octet-stream", self.data)])
         self.assertIn("test-response", result.stdout)
-        self.assertIn("Update geaccepteerd", result.stdout)
+        self.assertIn("Update accepted", result.stdout)
         self.assertEqual(self.firmware.read_bytes(), self.data)
 
     def test_http_error_is_returned_without_retry(self):
@@ -73,20 +73,25 @@ class UploadScriptTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(requests), 1)
         self.assertIn("test-response", result.stdout)
-        self.assertNotIn("Update geaccepteerd", result.stdout)
+        self.assertNotIn("Update accepted", result.stdout)
 
     def test_other_success_status_is_not_accepted(self):
         server, requests = self.serve(200)
         result = self.invoke(f"http://127.0.0.1:{server.server_port}")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(requests), 1)
-        self.assertIn("Onverwachte HTTP-status: 200", result.stderr)
+        self.assertIn("Unexpected HTTP status: 200", result.stderr)
 
     def test_missing_firmware_does_not_build(self):
         self.firmware.unlink()
+        # Never substitute S3 firmware or a stale build at the former P4 path.
+        for name in ["build/s3/aquarea_panel_s3.bin", "build/aquarea_panel.bin"]:
+            other = self.root / name
+            other.parent.mkdir(parents=True, exist_ok=True)
+            other.write_bytes(b"not-the-selected-p4-firmware")
         result = self.invoke("127.0.0.1:1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Geen leesbare firmware", result.stderr)
+        self.assertIn("No readable firmware", result.stderr)
         self.assertNotIn("BUILD_SHOULD_NOT_RUN", result.stderr)
         self.assertFalse(self.firmware.exists())
 

@@ -1,4 +1,4 @@
-// Adapted from the Waveshare demo: add local Wi-Fi OTA and a GUI startup heartbeat.
+// Shared Waveshare LVGL demo: native/hosted Wi-Fi, with OTA on the P4 profile.
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -11,6 +11,8 @@
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
 #include "lv_demos.h"
+#include "panel_wifi.h"
+#if CONFIG_AQUAREA_OTA_ENABLED
 #include "panel_ota.h"
 
 static void gui_heartbeat(lv_timer_t *timer)
@@ -18,6 +20,7 @@ static void gui_heartbeat(lv_timer_t *timer)
     (void)timer;
     panel_ota_gui_heartbeat();
 }
+#endif
 
 void app_main(void)
 {
@@ -31,8 +34,13 @@ void app_main(void)
     lv_demo_benchmark();
     // lv_demo_widgets();
 
+#if CONFIG_AQUAREA_OTA_ENABLED
     ESP_ERROR_CHECK(lv_timer_create(gui_heartbeat, 1000, NULL) != NULL ? ESP_OK : ESP_ERR_NO_MEM);
+#endif
     bsp_display_unlock();
 
+    ESP_ERROR_CHECK(panel_wifi_start());
+#if CONFIG_AQUAREA_OTA_ENABLED
     ESP_ERROR_CHECK(panel_ota_start());
+#endif
 }

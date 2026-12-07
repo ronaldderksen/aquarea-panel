@@ -1,7 +1,7 @@
 build/
 build-*/
 managed_components/
-components/gen_bmgr_codes/
+targets/*/components/gen_bmgr_codes/
 sdkconfig
 sdkconfig.old
 __pycache__/

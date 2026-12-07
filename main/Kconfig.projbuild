@@ -1,12 +1,14 @@
 menu "Aquarea Panel"
 
-config AQUAREA_OTA_ROLLBACK
+config AQUAREA_OTA_ENABLED
     bool
-    default y
+    default y if IDF_TARGET_ESP32P4
+    default n
     select BOOTLOADER_APP_ROLLBACK_ENABLE
     help
         OTA firmware must explicitly confirm a successful startup. This also
-        enables rollback for existing sdkconfig files from the original demo.
+        enables rollback for existing P4 sdkconfig files from the original demo.
+        The S3 profile has no OTA and does not enable rollback.
 
 config AQUAREA_WIFI_SSID
     string "Wi-Fi SSID"

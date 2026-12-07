@@ -174,6 +174,6 @@ int main(void)
     assert(ota_upload_run(287, 10000, &io) == OTA_UPLOAD_SIZE);
     assert(ota_upload_run(10001, 10000, &io) == OTA_UPLOAD_SIZE);
 
-    puts("OTA hosttests geslaagd: fragmentatie, afgebroken uploads, flash/verificatiefouten en deadline.");
+    puts("OTA host tests passed: fragmentation, interrupted uploads, flash/verification errors, and deadline.");
     return 0;
 }
