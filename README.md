@@ -17,6 +17,9 @@ integration are not available yet.
 Use the profile that matches your board. The firmware files are not interchangeable.
 The P4 preset is for chip revision **3.0 or newer**; check your board before flashing.
 
+[Shop on Amazon (affiliate link)](https://link.amazon/B07NeAMjg).
+Purchases through this link may earn the project maintainer a commission.
+
 ## 1. Prepare your computer
 
 You need an internet connection and **ESP-IDF v6.1.1**, Espressif's firmware build
