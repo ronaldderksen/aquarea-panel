@@ -272,6 +272,14 @@ reported fault states update from received feedback. The CV target uses zone 1's
 water target where available, otherwise the main target during space operation;
 it is not assumed to be a room temperature or curve correction.
 
+When the fetched zone 1 sensor is water temperature and fresh MQTT feedback
+confirms weather compensation, the CV dial shows the reported curve correction
+in K, with the current flow temperature below it. Direct water control retains
+the flow temperature display. Missing sensor/mode feedback never enables the
+correction view. The endpoints show `Min -5` and `Max +5` beside the bottom of the
+arc, using HeishaMon's documented correction range of -5 to +5 K. These fixed
+protocol bounds are not read from the pump. The arc follows the reported offset.
+
 Use the same topic prefix on HeishaMon and the panel. Firmware settings are under
 **Aquarea Panel > HeishaMon MQTT topic prefix** and **HeishaMon value expiry** in
 menuconfig. Desktop accepts `--prefix TOPIC` and `--stale-seconds SECONDS`.
@@ -298,6 +306,9 @@ Open the list button next to Settings for **Heat pump details**. It shows report
 operating hours, heat pump starts, CV/tank backup heater hours, return temperature,
 delta T, water pressure, controller sensor temperature, heating control strategy,
 curve correction, and the selected power source. Scroll for additional readings.
+The **Installation settings** section groups the fetched zone 1 sensor, heating
+control mode and current curve correction. These update from the settings
+snapshot and fresh MQTT feedback; missing values remain unknown.
 
 Counters are the latest totals reported by the heat pump, stored only in RAM.
 The panel does not increment them, derive daily totals, save history, or log to an
@@ -450,11 +461,14 @@ as a touchscreen. It also runs the same MQTT broker on port 1883. ESP-IDF and a
 connected board are not required. The computer supplies networking; this target
 does not emulate ESP32 hardware or provide firmware OTA updates.
 
-Install CMake, Git, a C/C++ compiler, and SDL2 development files:
+Install CMake, Git, a C/C++ compiler, SDL2 and libcurl development files:
 
-- Ubuntu/Debian: `sudo apt install build-essential cmake git libsdl2-dev`
-- Rocky Linux 9 (with EPEL enabled): `sudo dnf install gcc gcc-c++ cmake git SDL2-devel`
+- Ubuntu/Debian: `sudo apt install build-essential cmake git libsdl2-dev libcurl4-openssl-dev`
+- Rocky Linux 9 (with EPEL enabled): `sudo dnf install gcc gcc-c++ cmake git SDL2-devel libcurl-devel`
 - macOS (with Apple's command-line tools installed): `brew install cmake sdl2`
+
+macOS supplies libcurl through Apple's developer tools. The desktop build also
+downloads a pinned cJSON source archive; its upstream license is retained.
 
 From the project directory:
 
@@ -468,6 +482,46 @@ You can also build with `./build.sh` (desktop is the default).
 Use `--s3` instead of `--p4` for a 480 × 480 window; the default is 720 × 720.
 Close the window to exit. Both sizes use LVGL 9.3.0, matching the P4; the S3
 firmware uses LVGL 9.5.0, so its appearance still needs checking on the board.
+
+### Optional MQTT forwarding on desktop
+
+Forwarding is **off by default**. Enable it explicitly when starting the app:
+
+```bash
+./build/desktop/aquarea_panel_desktop --p4 --forward 192.168.8.10
+```
+
+The destination must be another MQTT broker's numeric IP address. Its default
+port is 1883; add `--forward-port 1884` to use a different port. Forwarding uses
+plain TCP without authentication. It works with either display size and does not
+change the local broker address or the HeishaMon topic prefix.
+
+Every incoming client PUBLISH is copied to the destination with its original
+topic, binary payload, QoS and retain flag, including topics outside the HeishaMon
+prefix. There is no subscription to the destination and no forwarding back into
+the panel. Do not configure another bridge to send these messages back to the
+panel; that would create a loop. The app rejects its own local listener as a
+destination. Broker-generated Last Wills are outside the incoming-publication
+callback and are not forwarded.
+
+The app automatically retries failed or rejected connections with a 1–30 second
+backoff. The GUI and local MQTT broker keep running independently. Forwarding
+**does not cache or replay old values**: publications received while disconnected
+are skipped. On first connection and every reconnection, only new incoming
+publications are forwarded, including HeishaMon sensors, status and retained
+publications. There is no snapshot burst, retained-state replay or outage buffer.
+
+Pending sends and the outgoing MQTT client are discarded on detected failure,
+so neither the handoff queue nor client-library retransmissions carry messages
+across connections. A bounded in-memory handoff queue (1024 messages, 4 MiB
+including metadata) separates the local broker from network writes only while
+connected; overload drops new forwards and logs the count. Closing the app also
+discards pending sends. No forwarding database, files or history are stored.
+
+QoS 0 has no destination acknowledgement; an interrupted send can be lost. Even
+with QoS 1/2, a disconnect can make delivery uncertain because pending sends are
+discarded. This option is intended for live forwarding rather than guaranteed
+delivery across outages. Connection, retry and drop messages appear in the terminal.
 
 The first configuration downloads pinned LVGL and Espressif Mosquitto sources
 into `build/desktop/`. No separate Mosquitto service needs to be installed.
@@ -487,5 +541,56 @@ Use `--screenshot output.bmp` to save a preview and exit.
 
 The home screen updates from HeishaMon messages on the configured prefix.
 Missing, invalid, offline, or expired readings remain unknown. The settings button
-opens a placeholder panel; runtime configuration and heat pump control are not
-yet available.
+opens the HeishaMon address settings. Heat pump control is not yet available.
+
+## Save the HeishaMon address
+
+Open **Settings**, enter an IP address or hostname such as `heishamon.local`,
+and select **Save**. Both the on-screen keyboard and desktop keyboard can be
+used. An optional HTTP port is accepted, for example `192.168.8.223:8080`.
+Leaving the address empty disables automatic reads.
+
+After saving, at startup and when selecting **Reload**, the panel reads the data
+used by the application in the background. A read-only GET to `/json` retrieves
+the available readings together. Used parameters missing from that response,
+such as `Z1_Sensor_Settings` (TOP111), are requested individually through
+`/json?topic=TOP111`. Unused parameters are ignored. An absent extra-power block
+is treated as unsupported rather than probing every extra-power channel.
+
+HTTP and MQTT update the same current values in RAM. A slow HTTP response cannot
+overwrite MQTT values received after that request started. If a value receives
+no update within the freshness interval (360 seconds by default, configurable
+with desktop `--stale-seconds`), the panel requests it again over HTTP. Several
+due values share one JSON request; a single due value uses its individual
+endpoint. Missing parameters are retried at that interval, while network
+failures use a 5–30 s backoff without blocking the interface. Unsupported or
+invalid readings remain unknown. HeishaMon's HTTP response contains its latest
+decoded values; it does not force a new measurement by the heat pump.
+
+Every HTTP request appears in the console log, followed by its HTTP status (or
+failure) and elapsed time, for example:
+
+```text
+HeishaMon HTTP: GET http://heishamon.local/json
+HeishaMon HTTP: GET http://heishamon.local/json -> HTTP 200 (34 ms)
+```
+
+These reads do not enable topic groups or change the pump configuration.
+`.local` names require working mDNS on the LAN.
+
+The home screen shows two independent connection indicators. **MQTT connected**
+means fresh MQTT feedback has arrived. **HeishaMon connected** means an HTTP
+refresh succeeded within the freshness interval. HTTP failures and MQTT outages
+affect their own indicators. Heat pump faults appear separately below the title.
+
+The address persists across restarts. On ESP32 it is stored in NVS; downloaded
+values remain in RAM only. Desktop stores the address in:
+
+- macOS: `~/Library/Application Support/Aquarea Panel/settings.conf`
+- Linux: `$XDG_CONFIG_HOME/aquarea-panel/settings.conf`, falling back to
+  `~/.config/aquarea-panel/settings.conf` when that variable is unset.
+
+Use `AQUAREA_SETTINGS_FILE=/path/to/settings.conf` to select an isolated desktop
+configuration, for example during testing. The desktop saves by atomically
+replacing a private configuration file. MQTT/forwarding command-line options are
+not persisted by this settings screen.

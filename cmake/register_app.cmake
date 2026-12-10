@@ -3,6 +3,8 @@ get_filename_component(aquarea_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(aquarea_main "${aquarea_root}/main")
 set(aquarea_sources "${aquarea_main}/main.c" "${aquarea_main}/panel_wifi.c" "${aquarea_main}/panel_gui.c" "${aquarea_main}/panel_mqtt.c" "${aquarea_main}/panel_mqtt_broker.c" "${aquarea_main}/panel_heishamon.c")
 set(aquarea_requires esp_wifi esp_netif esp_event esp_timer nvs_flash esp_system mosquitto pthread)
+list(APPEND aquarea_sources "${aquarea_main}/panel_settings.c" "${aquarea_main}/panel_settings_esp.c")
+list(APPEND aquarea_requires esp_http_client)
 set(aquarea_embedded "")
 
 if(IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s3")

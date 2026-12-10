@@ -19,6 +19,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 4.2.3
+  espressif/cjson:
+    component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.7.19~2
   espressif/cmake_utilities:
     component_hash: 351350613ceafba240b761b4ea991e0f231ac7a9f59a9ee901f751bddc0bb18f
     dependencies:
@@ -388,7 +398,7 @@ dependencies:
       require: private
       version: '>=5.3'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 1.0.0
   espressif/esp_serial_slave_link:
@@ -678,11 +688,13 @@ dependencies:
     version: 0.3.9
 direct_dependencies:
 - esp32_p4_wifi6_touch_lcd_4b
+- espressif/cjson
 - espressif/esp_codec_dev
 - espressif/esp_hosted
 - espressif/esp_lcd_jd9365
 - espressif/esp_lcd_touch_gt911
 - espressif/esp_lvgl_adapter
+- espressif/esp_sccb_intf
 - espressif/esp_wifi_remote
 - espressif/mosquitto
 - espressif/usb
@@ -690,6 +702,6 @@ direct_dependencies:
 - lvgl/lvgl
 - waveshare/esp_lcd_st7703
 - waveshare/waveshare_boards
-manifest_hash: dc5171aa8d6f3184b7490b44bbbd7327d952a04103bbbc56627e2bc25128b8c9
+manifest_hash: 3152e716550163fd246565648cbc56de91a35e805b8e824fc50192fe0fbea039
 target: esp32p4
 version: 3.0.0

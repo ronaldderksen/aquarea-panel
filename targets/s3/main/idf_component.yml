@@ -1,4 +1,9 @@
 dependencies:
+  espressif/cjson:
+    version: "1.7.19~2"
+  # Preserve the existing display adapter while resolving the new JSON parser.
+  espressif/esp_lvgl_port:
+    version: "2.9.2"
   idf: ">=6.1,<6.2"
   waveshare/esp32_s3_touch_lcd_4b:
     version: "2.0.0"

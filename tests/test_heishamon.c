@@ -56,6 +56,10 @@ static void test_validation(void)
     panel_heishamon_snapshot(100, &state);
     assert(state.fields[PANEL_HM_FLOW_TEMP].known && state.fields[PANEL_HM_FLOW_TEMP].value == 32.25f);
     assert(!state.fields[PANEL_HM_POWER_STATE].known && !state.fields[PANEL_HM_HEAT_IN].known);
+    receive("main/Heatpump_State", "0.99999999999", 101);
+    receive("main/Main_Outlet_Temp", "120.000000001", 101);
+    panel_heishamon_snapshot(101, &state);
+    assert(!state.fields[PANEL_HM_POWER_STATE].known && !state.fields[PANEL_HM_FLOW_TEMP].known);
     assert(!panel_heishamon_configure("bad/#", 10000));
     assert(!panel_heishamon_configure("/bad", 10000));
     assert(!panel_heishamon_configure("bad/", 10000));
@@ -214,6 +218,105 @@ static void test_real_power_profile(void)
     assert(!state.electrical_power.known && !state.cop_known);
 }
 
+static void test_http_recovery(void)
+{
+    reset();
+    bool wanted[PANEL_HM_PARAMETER_COUNT];
+    panel_hm_http_update_t batch[] = {
+        {.parameter = PANEL_HM_FLOW_TEMP, .length = 2, .payload = "32"},
+        {.parameter = PANEL_HM_ZONE_SENSOR, .length = 1, .payload = "0"},
+        {.parameter = PANEL_HM_FIELD_COUNT, .length = 10, .payload = "4294967295"},
+    };
+    uint64_t ticket = panel_heishamon_http_plan(100, true, wanted);
+    receive("main/Main_Outlet_Temp", "44", 101);
+    assert(panel_heishamon_http_apply(batch, 3, ticket, 102));
+    panel_heishamon_snapshot(102, &state);
+    assert(state.fields[PANEL_HM_FLOW_TEMP].value == 44);
+    assert(state.fields[PANEL_HM_ZONE_SENSOR].known);
+    assert(state.counters[PANEL_HM_OPERATING_HOURS].value == UINT32_MAX);
+    panel_heishamon_transport_lost();
+    panel_heishamon_snapshot(103, &state);
+    assert(state.status == PANEL_HM_LIVE);
+    assert(!state.fields[PANEL_HM_FLOW_TEMP].known);
+    assert(state.fields[PANEL_HM_ZONE_SENSOR].known);
+
+    receive("LWT", "Online", 104);
+    ticket = panel_heishamon_http_plan(104, true, wanted);
+    receive("LWT", "Offline", 105);
+    assert(!panel_heishamon_http_apply(batch, 3, ticket, 106));
+    panel_heishamon_snapshot(106, &state);
+    assert(state.status == PANEL_HM_OFFLINE);
+    // Only a request started after Offline may recover through HTTP.
+    ticket = panel_heishamon_http_plan(107, true, wanted);
+    assert(panel_heishamon_http_apply(batch, 3, ticket, 108));
+    panel_heishamon_snapshot(108, &state);
+    assert(state.status == PANEL_HM_LIVE && state.fields[PANEL_HM_FLOW_TEMP].value == 32);
+    receive("LWT", "Online", 109);
+    receive("main/Main_Outlet_Temp", "45", 109);
+    panel_heishamon_clear_http();
+    panel_heishamon_snapshot(110, &state);
+    assert(state.fields[PANEL_HM_FLOW_TEMP].value == 45);
+    assert(!state.fields[PANEL_HM_ZONE_SENSOR].known);
+    assert(!panel_heishamon_http_apply(batch, 3, ticket, 111));
+}
+
+static void test_http_power_cycle_race(void)
+{
+    reset(); powers(100);
+    bool wanted[PANEL_HM_PARAMETER_COUNT];
+    uint64_t ticket = panel_heishamon_http_plan(200, true, wanted);
+    panel_hm_http_update_t batch[] = {
+        {.parameter = PANEL_HM_DHW_IN, .length = 4, .payload = "1200"},
+        {.parameter = PANEL_HM_DHW_OUT, .length = 4, .payload = "4800"},
+        {.parameter = PANEL_HM_TANK_TEMP, .length = 2, .payload = "46"},
+    };
+    receive("main/ThreeWay_Valve_State", "1", 3000);
+    assert(panel_heishamon_http_apply(batch, 3, ticket, 3100));
+    panel_heishamon_snapshot(3100, &state);
+    assert(state.fields[PANEL_HM_TANK_TEMP].known);
+    assert(!state.fields[PANEL_HM_DHW_IN].known && !state.cop_known);
+}
+
+static void test_independent_connections(void)
+{
+    reset();
+    panel_heishamon_snapshot(100, &state);
+    assert(state.mqtt_status == PANEL_HM_WAITING && state.http_status == PANEL_HM_WAITING);
+    panel_heishamon_http_result(true, 100);
+    panel_heishamon_snapshot(101, &state);
+    assert(state.mqtt_status == PANEL_HM_WAITING && state.http_status == PANEL_HM_LIVE);
+    receive("main/Main_Outlet_Temp", "32", 102);
+    panel_heishamon_snapshot(102, &state);
+    assert(state.mqtt_status == PANEL_HM_LIVE && state.http_status == PANEL_HM_LIVE);
+    panel_heishamon_http_result(false, 103);
+    panel_heishamon_snapshot(103, &state);
+    assert(state.mqtt_status == PANEL_HM_LIVE && state.http_status == PANEL_HM_UNAVAILABLE);
+    panel_heishamon_http_result(true, 104);
+    receive("LWT", "Offline", 105);
+    panel_heishamon_snapshot(105, &state);
+    assert(state.mqtt_status == PANEL_HM_OFFLINE && state.http_status == PANEL_HM_LIVE);
+    bool wanted[PANEL_HM_PARAMETER_COUNT];
+    uint64_t ticket = panel_heishamon_http_plan(106, true, wanted);
+    panel_hm_http_update_t value = {.parameter = PANEL_HM_FLOW_TEMP, .length = 2, .payload = "33"};
+    assert(panel_heishamon_http_apply(&value, 1, ticket, 107));
+    panel_heishamon_snapshot(107, &state);
+    assert(state.status == PANEL_HM_LIVE && state.mqtt_status == PANEL_HM_OFFLINE);
+    receive("main/Main_Outlet_Temp", "99", 108);
+    panel_heishamon_snapshot(108, &state);
+    assert(state.fields[PANEL_HM_FLOW_TEMP].value == 33); // HTTP cannot clear MQTT Offline.
+    receive("LWT", "Online", 109);
+    receive("main/Main_Outlet_Temp", "34", 110);
+    panel_heishamon_transport_lost();
+    panel_heishamon_snapshot(111, &state);
+    assert(state.mqtt_status == PANEL_HM_UNAVAILABLE && state.http_status == PANEL_HM_LIVE);
+    receive("main/Main_Outlet_Temp", "35", 10105);
+    panel_heishamon_snapshot(10105, &state);
+    assert(state.mqtt_status == PANEL_HM_LIVE && state.http_status == PANEL_HM_STALE);
+    panel_heishamon_clear_http();
+    panel_heishamon_snapshot(10106, &state);
+    assert(state.mqtt_status == PANEL_HM_LIVE && state.http_status == PANEL_HM_WAITING);
+}
+
 static void *writer(void *arg)
 {
     (void)arg;
@@ -231,7 +334,8 @@ static void test_concurrent(void)
 }
 int main(void)
 {
-    test_validation(); test_freshness(); test_cop(); test_counters_and_sensors(); test_real_power_profile(); test_concurrent();
-    puts("HeishaMon parsing, expiry, COP, and concurrent access passed.");
+    test_validation(); test_freshness(); test_cop(); test_counters_and_sensors(); test_real_power_profile();
+    test_http_recovery(); test_http_power_cycle_race(); test_independent_connections(); test_concurrent();
+    puts("HeishaMon parsing, expiry, COP, HTTP recovery, and concurrent access passed.");
     return 0;
 }

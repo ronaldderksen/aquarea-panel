@@ -28,6 +28,10 @@ class DesktopBrokerTest(unittest.TestCase):
     def setUp(self):
         self.clients = []
         self.process = None
+        settings = tempfile.TemporaryDirectory(prefix="aquarea-mqtt-settings-")
+        self.addCleanup(settings.cleanup)
+        self.env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
+                        AQUAREA_SETTINGS_FILE=str(Path(settings.name) / "settings.conf"))
         self.log = tempfile.TemporaryFile(mode="a+")
         self.addCleanup(self.log.close)
         self.addCleanup(self.cleanup)
@@ -59,7 +63,7 @@ class DesktopBrokerTest(unittest.TestCase):
             return
         self.process = subprocess.Popen(
             [str(BINARY), profile], cwd=ROOT, stdout=self.log, stderr=self.log,
-            env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software"),
+            env=self.env,
         )
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -138,11 +142,13 @@ class DesktopBrokerTest(unittest.TestCase):
     def test_occupied_port_keeps_gui_alive(self):
         with socket.socket() as occupied:
             occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            occupied.bind(("127.0.0.1", 1883))
+            # BSD permits simultaneous specific-address and wildcard listeners
+            # with SO_REUSEADDR. Reserve the same address as the application's listener.
+            occupied.bind(("0.0.0.0", 1883))
             occupied.listen(1)
             result = subprocess.run(
                 [str(BINARY), "--smoke-test"], cwd=ROOT,
-                env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software"),
+                env=self.env,
                 capture_output=True, text=True, timeout=6,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -216,7 +222,7 @@ class DesktopBrokerTest(unittest.TestCase):
             output = Path(temporary) / "preview.bmp"
             result = subprocess.run(
                 [str(BINARY), "--screenshot", str(output)], cwd=ROOT,
-                env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software"),
+                env=self.env,
                 capture_output=True, text=True, timeout=5,
             )
             self.assertEqual(result.returncode, 0, result.stderr)

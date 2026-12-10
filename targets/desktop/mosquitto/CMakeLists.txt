@@ -57,6 +57,12 @@ set_property(SOURCE "${desktop_mosquitto_SOURCE_DIR}/mosquitto/src/mosquitto.c"
 set_property(SOURCE "${desktop_mosquitto_SOURCE_DIR}/port/config.c"
     APPEND PROPERTY COMPILE_DEFINITIONS fork=aquarea_unused_mosquitto_fork)
 target_compile_definitions(aquarea_mosquitto PRIVATE HAVE_NETINET_IN_H)
+# The broker runs in a pthread. On macOS, sigprocmask() in its poll loop can
+# mask SIGINT/SIGTERM for the GUI as well; only mask the broker worker's signals.
+foreach(mux_source mux_poll.c mux_epoll.c)
+    set_property(SOURCE "${desktop_mosquitto_SOURCE_DIR}/mosquitto/src/${mux_source}"
+        APPEND PROPERTY COMPILE_DEFINITIONS sigprocmask=pthread_sigmask)
+endforeach()
 find_package(Threads REQUIRED)
 target_link_libraries(aquarea_mosquitto PUBLIC Threads::Threads)
 

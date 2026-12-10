@@ -1,0 +1,67 @@
+#include "panel_settings_platform.h"
+#include "panel_wifi.h"
+#include "panel_time.h"
+#include "esp_http_client.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include <stdio.h>
+#include <string.h>
+
+bool panel_settings_storage_load(char *host, size_t capacity)
+{
+    host[0] = 0;
+    if (nvs_flash_init() != ESP_OK) return false; // Never erase existing NVS.
+    nvs_handle_t handle;
+    esp_err_t result = nvs_open("panel_settings", NVS_READONLY, &handle);
+    if (result == ESP_ERR_NVS_NOT_FOUND) return true;
+    if (result != ESP_OK) return false;
+    result = nvs_get_str(handle, "heishamon", host, &capacity);
+    nvs_close(handle);
+    return result == ESP_OK || result == ESP_ERR_NVS_NOT_FOUND;
+}
+
+bool panel_settings_storage_save(const char *host)
+{
+    if (nvs_flash_init() != ESP_OK) return false;
+    nvs_handle_t handle;
+    if (nvs_open("panel_settings", NVS_READWRITE, &handle) != ESP_OK) return false;
+    esp_err_t result = nvs_set_str(handle, "heishamon", host);
+    if (result == ESP_OK) result = nvs_commit(handle);
+    nvs_close(handle);
+    return result == ESP_OK;
+}
+
+bool panel_settings_network_ready(void) { return panel_wifi_state() == PANEL_WIFI_CONNECTED; }
+
+int panel_settings_http_get(const char *host, const char *path, char *body, size_t capacity)
+{
+    if (!capacity || panel_settings_cancelled()) return 0;
+    char url[256];
+    snprintf(url, sizeof(url), "http://%s%s", host, path);
+    esp_http_client_config_t config = {.url = url, .timeout_ms = 3000,
+                                       .disable_auto_redirect = true, .max_redirection_count = 0};
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) return 0;
+    int status = 0;
+    size_t length = 0;
+    body[0] = 0;
+    uint64_t deadline = panel_now_ms() + 4000;
+    if (esp_http_client_open(client, 0) != ESP_OK) goto done;
+    int64_t expected = esp_http_client_fetch_headers(client);
+    if (expected < 0 || expected >= (int64_t)capacity) goto done;
+    while (!panel_settings_cancelled() && panel_now_ms() < deadline) {
+        int count = esp_http_client_read(client, body + length, (int)(capacity - length - 1));
+        if (count < 0 || (count > 0 && memchr(body + length, 0, (size_t)count))) goto done;
+        length += count;
+        body[length] = 0;
+        if (esp_http_client_is_complete_data_received(client)) {
+            status = esp_http_client_get_status_code(client);
+            break;
+        }
+        if (!count || length == capacity - 1) goto done;
+    }
+done:
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    return status;
+}

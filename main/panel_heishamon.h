@@ -20,6 +20,7 @@ typedef enum {
     PANEL_HM_EXTRA_COOL_IN, PANEL_HM_EXTRA_COOL_OUT,
     PANEL_HM_WATER_PRESSURE, PANEL_HM_CONTROLLER_TEMP,
     PANEL_HM_HEATING_MODE, PANEL_HM_ZONE_REQUEST,
+    PANEL_HM_ZONE_SENSOR,
     PANEL_HM_FIELD_COUNT,
 } panel_hm_field_t;
 
@@ -28,6 +29,31 @@ typedef enum {
     PANEL_HM_CV_HEATER_HOURS, PANEL_HM_TANK_HEATER_HOURS,
     PANEL_HM_COUNTER_COUNT,
 } panel_hm_counter_t;
+
+#define PANEL_HM_PARAMETER_COUNT (PANEL_HM_FIELD_COUNT + PANEL_HM_COUNTER_COUNT + 1)
+#define PANEL_HM_ERROR_PARAMETER (PANEL_HM_PARAMETER_COUNT - 1)
+typedef struct {
+    const char *topic, *http_topic;
+    float minimum, maximum;
+    bool integer;
+} panel_hm_definition_t;
+
+/* Temporary HTTP input, consumed atomically into the same model as MQTT. */
+typedef struct {
+    unsigned parameter;
+    size_t length;
+    char payload[64];
+} panel_hm_http_update_t;
+
+const panel_hm_definition_t *panel_heishamon_definition(unsigned parameter);
+uint64_t panel_heishamon_http_plan(uint64_t now_ms, bool force,
+                                 bool wanted[PANEL_HM_PARAMETER_COUNT]);
+bool panel_heishamon_http_apply(const panel_hm_http_update_t *updates, size_t count,
+                               uint64_t request_revision, uint64_t now_ms);
+void panel_heishamon_http_missing(unsigned parameter, uint64_t request_revision, uint64_t now_ms);
+void panel_heishamon_clear_http(void);
+/* Result of a completed HTTP refresh; transport metadata only, no value cache. */
+void panel_heishamon_http_result(bool success, uint64_t now_ms);
 
 typedef enum {
     PANEL_HM_POWER_UNKNOWN, PANEL_HM_POWER_LEGACY, PANEL_HM_POWER_EXTRA,
@@ -52,6 +78,7 @@ typedef struct {
 
 typedef struct {
     panel_hm_status_t status;
+    panel_hm_status_t mqtt_status, http_status;
     panel_hm_reading_t fields[PANEL_HM_FIELD_COUNT];
     panel_hm_counter_reading_t counters[PANEL_HM_COUNTER_COUNT];
     panel_hm_power_source_t power_source;

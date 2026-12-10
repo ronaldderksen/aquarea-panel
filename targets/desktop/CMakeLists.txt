@@ -29,9 +29,26 @@ FetchContent_MakeAvailable(lvgl)
 target_link_libraries(lvgl PUBLIC SDL2::SDL2 m)
 
 add_subdirectory(mosquitto)
+add_subdirectory(forward)
+
+find_package(CURL REQUIRED)
+find_package(Threads REQUIRED)
+FetchContent_Declare(panel_cjson
+    URL "https://codeload.github.com/DaveGamble/cJSON/tar.gz/c859b25da02955fef659d658b8f324b5cde87be3"
+    URL_HASH SHA256=880a86445ad5cf38f877bac31198268d8fac5d2ce996ebf55d3066a4109ddd8d
+    SOURCE_SUBDIR unused-panel-subdirectory)
+FetchContent_MakeAvailable(panel_cjson)
+add_library(aquarea_cjson STATIC "${panel_cjson_SOURCE_DIR}/cJSON.c")
+target_include_directories(aquarea_cjson PUBLIC "${panel_cjson_SOURCE_DIR}")
+target_compile_definitions(aquarea_cjson PRIVATE CJSON_NESTING_LIMIT=16)
+add_library(aquarea_settings STATIC ../../main/panel_settings.c panel_settings_desktop.c)
+target_include_directories(aquarea_settings PUBLIC ../../main)
+target_link_libraries(aquarea_settings PUBLIC aquarea_cjson CURL::libcurl Threads::Threads)
+target_compile_options(aquarea_settings PRIVATE -Wall -Wextra -Werror)
 
 add_executable(aquarea_panel_desktop main.c panel_mqtt_desktop.c
     ../../main/panel_gui.c ../../main/panel_mqtt_broker.c ../../main/panel_heishamon.c)
 target_include_directories(aquarea_panel_desktop PRIVATE ../../main)
-target_link_libraries(aquarea_panel_desktop PRIVATE lvgl::lvgl aquarea_mosquitto)
+target_link_libraries(aquarea_panel_desktop PRIVATE lvgl::lvgl aquarea_mosquitto aquarea_forward aquarea_settings)
+target_compile_definitions(aquarea_panel_desktop PRIVATE PANEL_DESKTOP_FORWARD)
 target_compile_options(aquarea_panel_desktop PRIVATE -Wall -Wextra -Werror)

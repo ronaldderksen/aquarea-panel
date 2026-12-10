@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "panel_mqtt_desktop.h"
 #include "panel_mqtt_broker.h"
+#include "panel_mqtt_forward.h"
 
 #include <pthread.h>
 #include <signal.h>
@@ -44,7 +45,10 @@ int panel_mqtt_desktop_start(void)
 
 void panel_mqtt_desktop_stop(void)
 {
-    if (!started) return;
+    if (!started) {
+        panel_mqtt_forward_stop();
+        return;
+    }
     atomic_store(&stopping, true);
     // Stop can arrive before upstream initialization sets its run flag. Repeat
     // until the worker has exited, then join before SDL/process cleanup ends.
@@ -55,4 +59,5 @@ void panel_mqtt_desktop_stop(void)
     }
     pthread_join(worker, NULL);
     started = false;
+    panel_mqtt_forward_stop();
 }

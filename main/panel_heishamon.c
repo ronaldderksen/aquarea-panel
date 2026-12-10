@@ -8,6 +8,7 @@
 #include <string.h>
 
 /* One fixed-size model, protected across the MQTT worker and the LVGL thread. */
+static uint64_t revision;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static char prefix[PANEL_HEISHAMON_PREFIX_MAX + 1] = PANEL_HEISHAMON_DEFAULT_PREFIX;
 static uint64_t stale_ms = PANEL_HEISHAMON_DEFAULT_STALE_MS;
@@ -17,48 +18,53 @@ static struct {
     bool received, offline, unavailable, extra_seen, legacy_seen, error_known, power_epoch_known;
     uint64_t power_epoch_ms;
     uint64_t last_message_ms, error_ms;
+    bool mqtt_received, mqtt_offline, mqtt_unavailable, http_received, http_failed;
+    uint64_t mqtt_ms, http_ms;
     char error[12];
+    struct {
+        uint64_t revision, http_attempt_ms;
+        enum { SOURCE_NONE, SOURCE_MQTT, SOURCE_HTTP } source;
+        bool http_attempted;
+    } tracking[PANEL_HM_PARAMETER_COUNT];
+    uint64_t availability_revision;
 } model;
 
-static const struct {
-    const char *topic;
-    float minimum, maximum;
-    bool integer;
-} definitions[PANEL_HM_FIELD_COUNT] = {
-    [PANEL_HM_FLOW_TEMP] = {"main/Main_Outlet_Temp", -40, 120, false},
-    [PANEL_HM_RETURN_TEMP] = {"main/Main_Inlet_Temp", -40, 120, false},
-    [PANEL_HM_FLOW_TARGET] = {"main/Main_Target_Temp", 5, 80, false},
-    [PANEL_HM_ZONE_TARGET] = {"main/Z1_Water_Target_Temp", 5, 80, false},
-    [PANEL_HM_TANK_TEMP] = {"main/DHW_Temp", -20, 90, false},
-    [PANEL_HM_TANK_TARGET] = {"main/DHW_Target_Temp", 20, 75, false},
-    [PANEL_HM_OUTDOOR_TEMP] = {"main/Outside_Temp", -60, 65, false},
-    [PANEL_HM_FLOW_RATE] = {"main/Pump_Flow", 0, 200, false},
-    [PANEL_HM_COMPRESSOR] = {"main/Compressor_Freq", 0, 200, true},
-    [PANEL_HM_POWER_STATE] = {"main/Heatpump_State", 0, 1, true},
-    [PANEL_HM_VALVE] = {"main/ThreeWay_Valve_State", 0, 1, true},
-    [PANEL_HM_MODE] = {"main/Operating_Mode_State", 0, 8, true},
-    [PANEL_HM_DEFROST] = {"main/Defrosting_State", 0, 1, true},
-    [PANEL_HM_HEAT_IN] = {"main/Heat_Power_Consumption", 0, 60000, false},
-    [PANEL_HM_HEAT_OUT] = {"main/Heat_Power_Production", 0, 60000, false},
-    [PANEL_HM_DHW_IN] = {"main/DHW_Power_Consumption", 0, 60000, false},
-    [PANEL_HM_DHW_OUT] = {"main/DHW_Power_Production", 0, 60000, false},
-    [PANEL_HM_COOL_IN] = {"main/Cool_Power_Consumption", 0, 60000, false},
-    [PANEL_HM_COOL_OUT] = {"main/Cool_Power_Production", 0, 60000, false},
-    [PANEL_HM_EXTRA_HEAT_IN] = {"extra/Heat_Power_Consumption_Extra", 0, 60000, false},
-    [PANEL_HM_EXTRA_HEAT_OUT] = {"extra/Heat_Power_Production_Extra", 0, 60000, false},
-    [PANEL_HM_EXTRA_DHW_IN] = {"extra/DHW_Power_Consumption_Extra", 0, 60000, false},
-    [PANEL_HM_EXTRA_DHW_OUT] = {"extra/DHW_Power_Production_Extra", 0, 60000, false},
-    [PANEL_HM_EXTRA_COOL_IN] = {"extra/Cool_Power_Consumption_Extra", 0, 60000, false},
-    [PANEL_HM_EXTRA_COOL_OUT] = {"extra/Cool_Power_Production_Extra", 0, 60000, false},
-    [PANEL_HM_WATER_PRESSURE] = {"main/Water_Pressure", 0, 10, false},
-    [PANEL_HM_CONTROLLER_TEMP] = {"main/Room_Thermostat_Temp", -20, 50, false},
-    [PANEL_HM_HEATING_MODE] = {"main/Heating_Mode", 0, 1, true},
-    [PANEL_HM_ZONE_REQUEST] = {"main/Z1_Heat_Request_Temp", -5, 80, true},
-};
-
-static const char *counter_topics[PANEL_HM_COUNTER_COUNT] = {
-    "main/Operations_Hours", "main/Operations_Counter",
-    "main/Room_Heater_Operations_Hours", "main/DHW_Heater_Operations_Hours",
+static const panel_hm_definition_t definitions[PANEL_HM_PARAMETER_COUNT] = {
+    [PANEL_HM_FLOW_TEMP] = {"main/Main_Outlet_Temp", "TOP6", -40, 120, false},
+    [PANEL_HM_RETURN_TEMP] = {"main/Main_Inlet_Temp", "TOP5", -40, 120, false},
+    [PANEL_HM_FLOW_TARGET] = {"main/Main_Target_Temp", "TOP7", 5, 80, false},
+    [PANEL_HM_ZONE_TARGET] = {"main/Z1_Water_Target_Temp", "TOP42", 5, 80, false},
+    [PANEL_HM_TANK_TEMP] = {"main/DHW_Temp", "TOP10", -20, 90, false},
+    [PANEL_HM_TANK_TARGET] = {"main/DHW_Target_Temp", "TOP9", 20, 75, false},
+    [PANEL_HM_OUTDOOR_TEMP] = {"main/Outside_Temp", "TOP14", -60, 65, false},
+    [PANEL_HM_FLOW_RATE] = {"main/Pump_Flow", "TOP1", 0, 200, false},
+    [PANEL_HM_COMPRESSOR] = {"main/Compressor_Freq", "TOP8", 0, 200, true},
+    [PANEL_HM_POWER_STATE] = {"main/Heatpump_State", "TOP0", 0, 1, true},
+    [PANEL_HM_VALVE] = {"main/ThreeWay_Valve_State", "TOP20", 0, 1, true},
+    [PANEL_HM_MODE] = {"main/Operating_Mode_State", "TOP4", 0, 8, true},
+    [PANEL_HM_DEFROST] = {"main/Defrosting_State", "TOP26", 0, 1, true},
+    [PANEL_HM_HEAT_IN] = {"main/Heat_Power_Consumption", "TOP16", 0, 60000, false},
+    [PANEL_HM_HEAT_OUT] = {"main/Heat_Power_Production", "TOP15", 0, 60000, false},
+    [PANEL_HM_DHW_IN] = {"main/DHW_Power_Consumption", "TOP41", 0, 60000, false},
+    [PANEL_HM_DHW_OUT] = {"main/DHW_Power_Production", "TOP40", 0, 60000, false},
+    [PANEL_HM_COOL_IN] = {"main/Cool_Power_Consumption", "TOP39", 0, 60000, false},
+    [PANEL_HM_COOL_OUT] = {"main/Cool_Power_Production", "TOP38", 0, 60000, false},
+    [PANEL_HM_EXTRA_HEAT_IN] = {"extra/Heat_Power_Consumption_Extra", "XTOP0", 0, 60000, false},
+    [PANEL_HM_EXTRA_HEAT_OUT] = {"extra/Heat_Power_Production_Extra", "XTOP3", 0, 60000, false},
+    [PANEL_HM_EXTRA_DHW_IN] = {"extra/DHW_Power_Consumption_Extra", "XTOP2", 0, 60000, false},
+    [PANEL_HM_EXTRA_DHW_OUT] = {"extra/DHW_Power_Production_Extra", "XTOP5", 0, 60000, false},
+    [PANEL_HM_EXTRA_COOL_IN] = {"extra/Cool_Power_Consumption_Extra", "XTOP1", 0, 60000, false},
+    [PANEL_HM_EXTRA_COOL_OUT] = {"extra/Cool_Power_Production_Extra", "XTOP4", 0, 60000, false},
+    [PANEL_HM_WATER_PRESSURE] = {"main/Water_Pressure", "TOP115", 0, 10, false},
+    [PANEL_HM_CONTROLLER_TEMP] = {"main/Room_Thermostat_Temp", "TOP33", -20, 50, false},
+    [PANEL_HM_HEATING_MODE] = {"main/Heating_Mode", "TOP76", 0, 1, true},
+    [PANEL_HM_ZONE_REQUEST] = {"main/Z1_Heat_Request_Temp", "TOP27", -5, 80, true},
+    [PANEL_HM_ZONE_SENSOR] = {"main/Z1_Sensor_Settings", "TOP111", 0, 3, true},
+    [PANEL_HM_FIELD_COUNT + 0] = {"main/Operations_Hours", "TOP11", 0, 0, true},
+    [PANEL_HM_FIELD_COUNT + 1] = {"main/Operations_Counter", "TOP12", 0, 0, true},
+    [PANEL_HM_FIELD_COUNT + 2] = {"main/Room_Heater_Operations_Hours", "TOP90", 0, 0, true},
+    [PANEL_HM_FIELD_COUNT + 3] = {"main/DHW_Heater_Operations_Hours", "TOP91", 0, 0, true},
+    [PANEL_HM_ERROR_PARAMETER] = {"main/Error", "TOP44", 0, 0, false},
 };
 
 /* Counters remain exact throughout uint32_t range; never round through float. */
@@ -81,6 +87,10 @@ static void clear_readings(void)
     memset(model.fields, 0, sizeof(model.fields));
     memset(model.counters, 0, sizeof(model.counters));
     model.error_known = false;
+    for (unsigned i = 0; i < PANEL_HM_PARAMETER_COUNT; ++i) {
+        memset(&model.tracking[i], 0, sizeof(model.tracking[i]));
+        model.tracking[i].revision = ++revision;
+    }
 }
 
 bool panel_heishamon_configure(const char *value, uint64_t expiry)
@@ -94,6 +104,7 @@ bool panel_heishamon_configure(const char *value, uint64_t expiry)
     memcpy(prefix, value, length + 1);
     stale_ms = expiry;
     memset(&model, 0, sizeof(model));
+    model.availability_revision = ++revision;
     pthread_mutex_unlock(&mutex);
     return true;
 }
@@ -112,33 +123,23 @@ static bool number(const char *text, float minimum, float maximum, bool integer,
     if (!digit) return false;
     errno = 0;
     char *end;
-    float parsed = strtof(text, &end);
+    double parsed = strtod(text, &end);
     if (errno || *end || !isfinite(parsed) || parsed < minimum || parsed > maximum) return false;
-    if (integer && truncf(parsed) != parsed) return false;
-    *value = parsed;
+    if (integer && trunc(parsed) != parsed) return false;
+    *value = (float)parsed;
     return true;
 }
 
-bool panel_heishamon_receive(const char *topic, const void *payload, size_t length, uint64_t now_ms)
+static bool receive_locked(const char *name, const void *payload, size_t length, uint64_t now_ms, bool http)
 {
-    if (!topic || (!payload && length)) return false;
-    if (pthread_mutex_lock(&mutex) != 0) return false;
-    bool handled = false;
-    size_t prefix_length = strlen(prefix);
-    if (strncmp(topic, prefix, prefix_length) || topic[prefix_length] != '/') goto done;
-    const char *name = topic + prefix_length + 1;
-    int field = -1;
-    for (int i = 0; i < PANEL_HM_FIELD_COUNT; ++i) {
+    int field = -1, counter = -1;
+    for (int i = 0; i < PANEL_HM_FIELD_COUNT; ++i)
         if (!strcmp(name, definitions[i].topic)) { field = i; break; }
-    }
-    int counter = -1;
-    for (int i = 0; i < PANEL_HM_COUNTER_COUNT; ++i) {
-        if (!strcmp(name, counter_topics[i])) { counter = i; break; }
-    }
+    for (int i = 0; i < PANEL_HM_COUNTER_COUNT; ++i)
+        if (!strcmp(name, definitions[PANEL_HM_FIELD_COUNT + i].topic)) { counter = i; break; }
     bool availability = !strcmp(name, "LWT");
     bool error = !strcmp(name, "main/Error");
-    if (field < 0 && counter < 0 && !availability && !error) goto done;
-    handled = true;
+    if (field < 0 && counter < 0 && !availability && !error) return false;
     char text[64] = {0};
     bool text_valid = length > 0 && length < sizeof(text);
     if (text_valid) {
@@ -153,15 +154,31 @@ bool panel_heishamon_receive(const char *topic, const void *payload, size_t leng
     }
     if (availability) {
         if (text_valid && !strcmp(text, "Offline")) {
+            model.availability_revision = ++revision;
             model.offline = true;
+            model.mqtt_offline = true;
             clear_readings();
         } else if (text_valid && !strcmp(text, "Online")) {
+            model.availability_revision = ++revision;
             model.offline = false;
+            model.mqtt_offline = false;
+            model.mqtt_unavailable = false;
             model.unavailable = false;
         }
         goto done;
     }
-    if (model.offline) goto done;  // Require a new Online after an explicit Offline.
+    if (model.mqtt_offline && !http) goto done;  // Require a new Online after an explicit Offline.
+    unsigned parameter = error ? PANEL_HM_ERROR_PARAMETER :
+        counter >= 0 ? PANEL_HM_FIELD_COUNT + (unsigned)counter : (unsigned)field;
+    model.tracking[parameter].revision = ++revision;
+    model.tracking[parameter].source = http ? SOURCE_HTTP : SOURCE_MQTT;
+    model.tracking[parameter].http_attempted = false;
+    if (http) model.offline = false;
+    else {
+        model.mqtt_received = true;
+        model.mqtt_unavailable = false;
+        model.mqtt_ms = now_ms;
+    }
     model.received = true;
     model.unavailable = false;
     model.last_message_ms = now_ms;
@@ -170,12 +187,12 @@ bool panel_heishamon_receive(const char *topic, const void *payload, size_t leng
         reading->known = text_valid && counter_number(text, &reading->value);
         reading->updated_ms = now_ms;
     } else if (error) {
+        model.error_ms = now_ms;
         model.error_known = text_valid && (!strcmp(text, "No error") ||
             (strlen(text) == 3 && (text[0] == 'H' || text[0] == 'F') &&
              isxdigit((unsigned char)text[1]) && isxdigit((unsigned char)text[2])));
         if (model.error_known) {
             memcpy(model.error, text, strlen(text) + 1);
-            model.error_ms = now_ms;
         }
     } else {
         panel_hm_reading_t *reading = &model.fields[field];
@@ -197,8 +214,119 @@ bool panel_heishamon_receive(const char *topic, const void *payload, size_t leng
         reading->updated_ms = now_ms;
     }
 done:
+    return true;
+}
+
+bool panel_heishamon_receive(const char *topic, const void *payload, size_t length, uint64_t now_ms)
+{
+    if (!topic || (!payload && length)) return false;
+    if (pthread_mutex_lock(&mutex) != 0) return false;
+    bool handled = false;
+    size_t prefix_length = strlen(prefix);
+    if (!strncmp(topic, prefix, prefix_length) && topic[prefix_length] == '/')
+        handled = receive_locked(topic + prefix_length + 1, payload, length, now_ms, false);
     pthread_mutex_unlock(&mutex);
     return handled;
+}
+
+const panel_hm_definition_t *panel_heishamon_definition(unsigned parameter)
+{
+    return parameter < PANEL_HM_PARAMETER_COUNT ? &definitions[parameter] : NULL;
+}
+
+static uint64_t updated(unsigned parameter)
+{
+    if (parameter < PANEL_HM_FIELD_COUNT) return model.fields[parameter].updated_ms;
+    if (parameter < PANEL_HM_ERROR_PARAMETER) return model.counters[parameter - PANEL_HM_FIELD_COUNT].updated_ms;
+    return model.error_ms;
+}
+
+uint64_t panel_heishamon_http_plan(uint64_t now_ms, bool force, bool wanted[PANEL_HM_PARAMETER_COUNT])
+{
+    pthread_mutex_lock(&mutex);
+    for (unsigned i = 0; i < PANEL_HM_PARAMETER_COUNT; ++i) {
+        bool recent = model.tracking[i].source != SOURCE_NONE && now_ms >= updated(i) && now_ms - updated(i) < stale_ms;
+        bool attempted = model.tracking[i].http_attempted && now_ms >= model.tracking[i].http_attempt_ms &&
+                         now_ms - model.tracking[i].http_attempt_ms < stale_ms;
+        wanted[i] = force || (!recent && !attempted);
+        if (model.extra_seen && i >= PANEL_HM_HEAT_IN && i <= PANEL_HM_COOL_OUT) wanted[i] = false;
+        if (!force && !model.extra_seen && i >= PANEL_HM_EXTRA_HEAT_IN && i <= PANEL_HM_EXTRA_COOL_OUT) wanted[i] = false;
+    }
+    uint64_t ticket = revision;
+    pthread_mutex_unlock(&mutex);
+    return ticket;
+}
+
+bool panel_heishamon_http_apply(const panel_hm_http_update_t *updates, size_t count,
+                               uint64_t ticket, uint64_t now_ms)
+{
+    pthread_mutex_lock(&mutex);
+    bool applied = false;
+    bool cycle_changed = (model.tracking[PANEL_HM_MODE].source == SOURCE_MQTT &&
+                          model.tracking[PANEL_HM_MODE].revision > ticket) ||
+                         (model.tracking[PANEL_HM_VALVE].source == SOURCE_MQTT &&
+                          model.tracking[PANEL_HM_VALVE].revision > ticket);
+    if (model.availability_revision <= ticket) {
+        for (size_t i = 0; i < count; ++i) {
+            unsigned parameter = updates[i].parameter;
+            if (parameter >= PANEL_HM_PARAMETER_COUNT || updates[i].length > sizeof(updates[i].payload) ||
+                model.tracking[parameter].revision > ticket) continue;
+            if (cycle_changed && parameter >= PANEL_HM_HEAT_IN && parameter <= PANEL_HM_EXTRA_COOL_OUT) continue;
+            receive_locked(definitions[parameter].topic, updates[i].payload, updates[i].length, now_ms, true);
+            applied = true;
+        }
+    }
+    pthread_mutex_unlock(&mutex);
+    return applied;
+}
+
+void panel_heishamon_http_missing(unsigned parameter, uint64_t ticket, uint64_t now_ms)
+{
+    pthread_mutex_lock(&mutex);
+    if (parameter < PANEL_HM_PARAMETER_COUNT && model.tracking[parameter].revision <= ticket) {
+        model.tracking[parameter].http_attempted = true;
+        model.tracking[parameter].http_attempt_ms = now_ms;
+    }
+    pthread_mutex_unlock(&mutex);
+}
+
+static void invalidate(unsigned parameter)
+{
+    if (parameter < PANEL_HM_FIELD_COUNT) memset(&model.fields[parameter], 0, sizeof(model.fields[parameter]));
+    else if (parameter < PANEL_HM_ERROR_PARAMETER) memset(&model.counters[parameter - PANEL_HM_FIELD_COUNT], 0, sizeof(model.counters[0]));
+    else { model.error_known = false; model.error_ms = 0; }
+    model.tracking[parameter].source = SOURCE_NONE;
+    model.tracking[parameter].revision = ++revision;
+}
+
+void panel_heishamon_clear_http(void)
+{
+    pthread_mutex_lock(&mutex);
+    model.http_received = model.http_failed = false;
+    model.http_ms = 0;
+    model.availability_revision = ++revision;
+    model.received = false;
+    model.last_message_ms = 0;
+    for (unsigned i = 0; i < PANEL_HM_PARAMETER_COUNT; ++i) {
+        if (model.tracking[i].source == SOURCE_HTTP) invalidate(i);
+        model.tracking[i].http_attempted = false;
+        if (model.tracking[i].source != SOURCE_NONE) {
+            model.received = true;
+            if (updated(i) > model.last_message_ms) model.last_message_ms = updated(i);
+        }
+    }
+    pthread_mutex_unlock(&mutex);
+}
+
+void panel_heishamon_http_result(bool success, uint64_t now_ms)
+{
+    pthread_mutex_lock(&mutex);
+    model.http_failed = !success;
+    if (success) {
+        model.http_received = true;
+        model.http_ms = now_ms;
+    }
+    pthread_mutex_unlock(&mutex);
 }
 
 static bool fresh(uint64_t now, uint64_t then)
@@ -211,7 +339,15 @@ void panel_heishamon_snapshot(uint64_t now_ms, panel_hm_snapshot_t *snapshot)
     if (!snapshot) return;
     memset(snapshot, 0, sizeof(*snapshot));
     if (pthread_mutex_lock(&mutex) != 0) return;
-    snapshot->status = model.unavailable ? PANEL_HM_UNAVAILABLE : model.offline ? PANEL_HM_OFFLINE :
+    snapshot->mqtt_status = model.mqtt_unavailable ? PANEL_HM_UNAVAILABLE :
+        model.mqtt_offline ? PANEL_HM_OFFLINE : !model.mqtt_received ? PANEL_HM_WAITING :
+        fresh(now_ms, model.mqtt_ms) ? PANEL_HM_LIVE : PANEL_HM_STALE;
+    snapshot->http_status = model.http_failed ? PANEL_HM_UNAVAILABLE :
+        !model.http_received ? PANEL_HM_WAITING : fresh(now_ms, model.http_ms) ? PANEL_HM_LIVE : PANEL_HM_STALE;
+    bool fresh_http = false;
+    for (unsigned i = 0; i < PANEL_HM_PARAMETER_COUNT; ++i)
+        if (model.tracking[i].source == SOURCE_HTTP && fresh(now_ms, updated(i))) fresh_http = true;
+    snapshot->status = model.unavailable && !fresh_http ? PANEL_HM_UNAVAILABLE : model.offline ? PANEL_HM_OFFLINE :
         !model.received ? PANEL_HM_WAITING : !fresh(now_ms, model.last_message_ms) ? PANEL_HM_STALE : PANEL_HM_LIVE;
     snapshot->power_source = model.extra_seen ? PANEL_HM_POWER_EXTRA :
         model.legacy_seen ? PANEL_HM_POWER_LEGACY : PANEL_HM_POWER_UNKNOWN;
@@ -268,6 +404,9 @@ void panel_heishamon_transport_lost(void)
 {
     if (pthread_mutex_lock(&mutex) != 0) return;
     model.unavailable = true;
-    clear_readings();
+    model.mqtt_unavailable = true;
+    model.availability_revision = ++revision;
+    for (unsigned i = 0; i < PANEL_HM_PARAMETER_COUNT; ++i)
+        if (model.tracking[i].source == SOURCE_MQTT) invalidate(i);
     pthread_mutex_unlock(&mutex);
 }

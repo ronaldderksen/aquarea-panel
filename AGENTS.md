@@ -1,5 +1,127 @@
 # Aquarea Panel — development guidelines
 
+## Saved HeishaMon address — December 10, 2026
+
+- The home screen has two independent connection indicators: `MQTT connected`
+  follows fresh incoming MQTT feedback, while `HeishaMon connected` follows a
+  successful HTTP refresh. Each expires using the configured freshness interval.
+  HTTP failure does not change MQTT status; MQTT Offline/broker failure does not
+  change HTTP status. HTTP recovery must not clear the MQTT Offline gate.
+  Track only transport timestamps/flags alongside the shared parameter model.
+  Show pump faults separately below the title so both indicators stay visible.
+- Heat pump details has an Installation settings section for the fetched zone 1
+  sensor and MQTT heating mode/curve correction. The CV subtitle uses the fetched
+  sensor. With confirmed water control and fresh weather-compensation feedback,
+  its main readout shows received curve correction (K), with flow temperature
+  still shown below it and the reported water target in the footer. Direct or
+  unknown mode retains the flow readout. No commands were added.
+- The user's latest decision explicitly permits hardcoded -5/+5 K correction
+  bounds from the HeishaMon documentation, superseding the earlier requirement
+  to read these bounds from the pump. Show `Min -5` / `Max +5` at the bottom
+  left/right of the CV arc in correction mode, and scale the arc accordingly.
+  The current offset and control mode still come from the shared live model.
+  HeishaMon exposes no separate correction min/max readings; these are fixed
+  documented bounds, not retrieved installation settings or curve endpoints.
+- Read-only follow-up on heishamon.local (192.168.8.223) returned TOP111=0,
+  TOP76=0 and TOP27=-4. The actual configured heating curve returned TOP29=52,
+  TOP30=25, TOP31=15 and TOP32=-10 (water at cold/warm outside endpoints).
+  These are curve points, not minimum/maximum allowable correction settings.
+
+- Settings now has a shared IP/hostname text field, Save, Reload and a touch
+  keyboard. Desktop also connects SDL keyboard input through an LVGL group.
+- The latest user instruction supersedes the earlier installer-only HTTP scope:
+  fetch all parameters used by the app on startup, Save and Reload. Use `/json`
+  to retrieve available readings together, ignoring unrelated values. Request
+  missing used parameters individually through `/json?topic=TOP...` or XTOP.
+  An absent extra-power block does not trigger six unsupported channel queries.
+  Never change pump settings or enable topic groups. Keep the address screen
+  general: no sensor result, read status or explanatory text; show only errors.
+- `panel_heishamon.c` owns the single canonical topic/TOP definition registry
+  and current-value model. MQTT and HTTP use the same scalar validation and
+  value slots, exact uint32 counters, timestamps and expiry. Settings stores no
+  parameter copies. JSON and temporary update batches exist only during reads.
+  Installation sensor data also arrives through MQTT in the same model.
+- `panel_settings.c` owns host validation, JSON parsing and the background
+  worker. Load the address before GUI startup; start the worker after networking
+  initialization. Empty disables reads. Re-fetch values with no update during
+  the configured stale interval (default 360 s), batching multiple due values
+  into one JSON request. A single due value uses its individual endpoint.
+  Unsupported values have the same retry interval; network failures back off
+  5–30 s. Reload forces a full refresh while retaining still-fresh live readings.
+- Commit HTTP batches under the model mutex. Per-parameter revisions prevent a
+  slow response overwriting newer MQTT data. Availability/host generations reject
+  responses begun before Offline, configuration changes or transport loss.
+  Concurrent mode/valve updates exclude HTTP power from the preceding cycle.
+  HTTP mode/valve updates in the same fetch cycle must not exclude that cycle's
+  individually fetched power values. Only MQTT revisions trigger this guard.
+  Broker failure clears only MQTT-owned readings; fresh HTTP data can still work.
+  HTTP reads recover independently but return HeishaMon's cached decoded data,
+  not proof of a new heat-pump measurement or confirmation of a future command.
+  No network calls or GUI mutations cross into the wrong thread.
+- Log every GET URL before execution, and its status/failure and elapsed time
+  afterwards, on all platforms. Do not log full JSON documents.
+  Only a successful, readable JSON response can mark HTTP connected. All-404
+  responses and queries skipped because MQTT refreshed the values cannot do so.
+  Only 404 means an unsupported parameter; other HTTP errors use failure backoff.
+- Platform adapters use ESP HTTP client/NVS on both firmware targets and
+  libcurl/atomic private configuration files on desktop. HTTP is GET-only with
+  redirects disabled, bounded body size (64 KiB), timeouts and cancellation.
+  macOS resolves `.local` with the native Bonjour DNSService API, then passes
+  the address to libcurl without changing the Host header. Linux uses system
+  resolution; IDF uses lwIP mDNS queries. Confirm firmware resolution on hardware.
+- Persist only the configured address, never fetched settings, logs or history.
+  Desktop uses macOS Application Support or Linux XDG config. Tests must set
+  `AQUAREA_SETTINGS_FILE` to an isolated temporary file.
+  Reject embedded NUL, extra lines and oversized saved configuration instead of
+  accepting a truncated hostname prefix. Validate integer/range constraints
+  before JSON decimal formatting or float conversion can round invalid values.
+- JSON uses cJSON 1.7.19 (IDF component revision ~2), pinned source/hash on
+  desktop and manager-generated locks for IDF. Shared parsing rejects excessive
+  nesting before calling cJSON. No firmware compilation was requested: both
+  IDF profiles were reconfigured only to update dependency metadata.
+- Preserve the existing esp_sccb_intf 1.0.0 (P4) and esp_lvgl_port 2.9.2 (S3)
+  versions explicitly while resolving the new parser, avoiding unrelated upgrades.
+- Test persistence, bulk/missing-value reads, stale-data fallback, MQTT/HTTP
+  precedence, console requests, disabled state, errors and host-change races with
+  `python3 tests/test_settings.py`. `tests/test_heishamon.py` additionally checks
+  HTTP recovery, Offline races and power-cycle changes.
+  `tests/test_heishamon_gui.py` covers editing/saving/reopening in both sizes.
+
+## Desktop MQTT forwarding — December 10, 2026
+
+- Desktop forwarding is opt-in via `--forward IP`, with optional
+  `--forward-port PORT` (default 1883). Without the option no forwarding worker
+  or outgoing connection is started. Firmware behavior is unchanged.
+- Copy incoming PUBLISH messages before prefix filtering, preserving topic,
+  binary payload, QoS and retain. No remote subscriptions or command processing.
+  The existing public callback omits broker-generated Last Wills.
+- Use the pinned upstream Mosquitto client in a private shared library with
+  hidden symbols: client and broker have overlapping internal symbol names and
+  incompatible structures. Keep downloaded sources pristine.
+- Retry failed/rejected connections with 1–30 s backoff. The user's latest
+  decision removes the previous latest-value cache and reconnect snapshot:
+  forwarding must only send new incoming publications after connection succeeds.
+  Skip disconnected publications; never store them for later. No prefix-specific
+  forwarding cache, sensor expiry handling, retained replay or persistence.
+- Discard pending sends on detected failure or shutdown, and recreate the outgoing
+  MQTT client before retrying so it cannot retransmit an earlier connection's
+  inflight messages. A connected worker handoff queue remains bounded to 1024
+  messages / 4 MiB; overload drops new forwards. Numeric IPs avoid blocking DNS;
+  bound connect/CONNACK waits to 10 s and publication-ack waits to 30 s. GUI and
+  local broker must remain responsive, including shutdown while unreachable.
+- Native tests explicitly cover absent and restarted destinations with retained
+  main/LWT, extra binary sensor data, commands and stats received while offline:
+  no values may appear after reconnect until a new incoming publication arrives.
+- Reject forwarding to the application's own port 1883 listener through local
+  interface/loopback addresses. External bridges must not route messages back.
+- The native broker poll adapters map `sigprocmask` to `pthread_sigmask` so
+  their worker only masks its own signals; macOS process-wide masking otherwise
+  prevents reliable GUI shutdown. The client waits for nonblocking TCP readiness
+  before running the MQTT loop, including on macOS.
+- Verify with `python3 tests/test_mqtt_forward.py` after building desktop and
+  installing `scripts/requirements.txt` in a test environment. These are native
+  network tests, not firmware builds or physical-board validation.
+
 ## Project language
 
 - Use English throughout the project, as requested by the user: documentation
@@ -420,3 +542,109 @@ context in future sessions; later user instructions take precedence.
   `HOST_CC=clang python3 tests/test_ota_upload.py` on this host because the default
   compiler's sanitizer runtime is unavailable; upload script tests use a local
   HTTP stub and verify profile selection, no build, no fallback and no retries.
+
+## Session handoff — December 10, 2026
+
+### Current repository and working preferences
+
+- Latest implementation commit: `0dbdee9` (`feat: integrate HeishaMon MQTT
+  telemetry and enable S3 OTA`); previous desktop/UI commit: `2cabe54`.
+  Neither commit was pushed in this session. The working tree was clean before
+  this handoff note. Do not infer that the user flashed any generated image.
+- The user communicates in Dutch; all repository content/UI/logs remain English.
+  Work autonomously within the requested scope. Do not start firmware builds
+  automatically; desktop builds after relevant changes are allowed. The S3 OTA
+  build was explicitly requested and passed, as recorded above.
+- Feature parity is required across desktop/P4/S3 for application behavior.
+  Firmware OTA is now enabled on both boards; desktop uses native networking.
+  No local history, charting, SD/database logging or energy integration is wanted.
+  Lifetime counters are read-only totals received from the pump, not accumulated
+  locally. MQTT and OTA authentication are currently disabled by explicit request.
+- The custom thermostat currently monitors only. It sends no heat pump commands.
+  Settings are still a placeholder; future controls must validate supported
+  meanings against this installation and confirm changes through fresh feedback.
+
+### Real HeishaMon capture (not simulator data)
+
+- At the user's request, desktop ran from **16:29:41 to 16:39:51 CET** on
+  December 10, 2026 and shut down normally (result 0) after 610 seconds.
+- Local capture: `build/logs/desktop-mqtt-20261210-162941.log` (1,112 lines,
+  182 distinct published topics). This is an ignored local build artifact, not
+  available from a fresh checkout. Preserve it if present; it was explicitly
+  requested as a diagnostic capture, not an ongoing history feature.
+- MQTT client `HeishaMon` connected from `192.168.8.223`, using prefix
+  `panasonic_heat_pump`. Do not assume its DHCP address is permanent.
+- Latest received observations (not necessarily simultaneous):
+  - Main outlet 51 °C, inlet 47.25 °C; difference 3.75 K.
+  - Tank 52 °C, tank target 55 °C; outdoor 10 °C.
+  - Flow 9.80 l/min, water pressure 1.66 bar, compressor 35 Hz.
+  - Extra DHW electrical/thermal power 1,256/2,556 W (indicative instantaneous
+    ratio about 2.0, not an average or a synchronized performance measurement).
+  - Operations_Hours 622; Operations_Counter 445; room/DHW heater hours both 0.
+  - Error `No error`; Defrosting_State 0; Heatpump_State 1.
+- Actual `extra/*_Power_*_Extra` topics are present. Legacy main heating/cooling/
+  DHW power topics report -200 and must not be used. No energy-total topics were
+  present in this capture; do not infer energy counters from instantaneous power.
+- Unused sensor fields reported 127, -128 or -78. In particular,
+  Second_Room_Thermostat_Temp alternated between invalid 127 and -128. Z1_Temp
+  rose from 45 to 51 °C; do not label it as room temperature.
+- `stats` payloads are 281–282 bytes and were truncated by the 128-byte console
+  preview. The log does not contain a complete stats JSON object; do not try to
+  recover missing fields from it. Live callbacks still receive the full payload.
+
+### Heating strategy: confirmed versus unknown
+
+The user's latest question was whether the pump uses a room thermostat or an
+offset. The answer is **weather compensation with zone-1 offset -5 is confirmed;
+room thermostat involvement is not determined**. These are separate settings,
+not mutually exclusive alternatives.
+
+Confirmed in two full-data publications:
+
+| Topic (under `panasonic_heat_pump/main/`) | Value | Interpretation |
+| --- | --- | --- |
+| `Heating_Mode` | `0` | Weather-compensated heating curve |
+| `Z1_Heat_Request_Temp` | `-5` | Zone-1 curve correction -5 K, not a room setpoint |
+| `Z1_Water_Target_Temp` | `26` | Reported zone-1 target water temperature, °C |
+| `Zones_State` | `0` | Zone 1 selected |
+| `Z1_Active` / `Z2_Active` | `1` / `0` | Zone 1 active, zone 2 inactive |
+| `Operating_Mode_State` | `4` | Heating + DHW enabled |
+| `ThreeWay_Valve_State` | `1` | DHW routing during the capture |
+| `External_Control` / `External_Heat_Cool_Control` | `0` / `0` | Reported external-control flags; not proof of room sensor selection |
+
+- `Room_Thermostat_Temp` was 19–20 °C. Receiving that reading does **not** prove
+  the controller uses it to regulate room temperature. The UI therefore calls
+  it **Controller sensor** rather than a confirmed room-control temperature.
+- `Z1_Sensor_Settings` and `Z2_Sensor_Settings` were **absent**, not zero. To
+  establish room thermostat involvement, obtain the configured zone sensor type:
+  `0` = water, `1` = external thermostat, `2` = internal thermostat,
+  `3` = thermistor. Verify the actual installation/control configuration too.
+- `Main_Target_Temp` was 75 °C while the three-way valve indicated DHW. Do not
+  present that as the CV zone target or a room setpoint; Z1_Water_Target_Temp
+  supplied the distinct 26 °C zone value.
+- The exact physical Aquarea model and HeishaMon firmware version remain
+  unconfirmed. A raw Heat_Pump_Model value was published, but has not been
+  decoded/validated against the physical model. Do not silently assume one.
+- Topic meanings were checked against the official HeishaMon MQTT reference:
+  https://github.com/Egyras/HeishaMon/blob/master/MQTT-Topics.md
+  The adjacent `../HeishaMon` checkout also contains the topic definitions and
+  decoders, but may be absent on another machine.
+
+### Validation and useful next steps
+
+- Desktop broker/data/UI integration has passed native tests, including both
+  screen sizes, invalid/stale/offline values, exact counters, extra-versus-legacy
+  power, on-change COP, settings/details navigation, and simulator reconnects.
+- S3 firmware with the latest OTA layout compiled successfully: 1,275,584 bytes
+  in each 7,798,784-byte slot. Compiled image chip ID is 0x9 (S3), appended hash
+  enabled. OTA/HTTP/rollback functions are linked; generated bootloader and app
+  configurations enable rollback. P4 was not rebuilt for this latest OTA change.
+  No firmware was flashed or physically tested by this agent.
+- New S3 layout needs a **full USB installation first**. Existing USB-only S3
+  firmware cannot migrate its partition layout by uploading an app binary.
+  Physical display/touch, networking, upload, restart and rollback still require
+  board validation. Do not flash/erase/change eFuses without explicit instruction.
+- For a follow-up on room regulation, first obtain Z1_Sensor_Settings and the
+  actual control configuration. Do not implement room-temperature controls from
+  the existing capture alone. Offset -5 is already the lower agreed curve-shift
+  limit; it is a reported setting, not a request to change it.

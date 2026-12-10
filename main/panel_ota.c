@@ -208,9 +208,9 @@ static esp_err_t update_post(httpd_req_t *request)
         httpd_resp_set_hdr(request, "Cache-Control", "no-store");
         return httpd_resp_sendstr(request, "Firmware verified and saved. The panel is restarting.");
     case OTA_UPLOAD_SIZE:
-        return reply(request, "413 Content Too Large", "Invalid file size; maximum 8 MiB.");
+        return reply(request, "413 Content Too Large", "Invalid file size; use the capacity reported by /api/status.");
     case OTA_UPLOAD_HEADER:
-        return reply(request, "400 Bad Request", "This is not an ESP32-P4 aquarea_panel application with SHA-256.");
+        return reply(request, "400 Bad Request", "The application must match this panel's chip and project and include SHA-256.");
     case OTA_UPLOAD_RECEIVE:
     case OTA_UPLOAD_EXPIRED:
         return reply(request, "408 Request Timeout", "Upload interrupted or too slow. The active firmware has been preserved.");
