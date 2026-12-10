@@ -511,6 +511,20 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.6.59~1
+  espressif/mosquitto:
+    component_hash: 2d20d3d770e1eba2d760febdfda1a42fefe76d535e5805985c4cc3cefafe8450
+    dependencies:
+    - name: espressif/sock_utils
+      registry_url: https://components.espressif.com
+      require: private
+      version: ^0.2
+    - name: idf
+      require: private
+      version: '>=5.1'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.0.20~9
   espressif/qoi:
     component_hash: a6ba68ee51fabb676458c70b5203e4322b00eabaceecbc969bde360e41d4e304
     dependencies:
@@ -521,6 +535,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 0.20260529.0
+  espressif/sock_utils:
+    component_hash: b2e5cafc60dfefd05720ababb9fca0dfe2830fb9d71f97e5336de36a84c591c9
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 0.2.2
   espressif/usb:
     component_hash: 5bcbf1bde509faef0750bbae5595b38e91cbbbd9aa0e3d308be64f9279b78aa0
     dependencies:
@@ -660,11 +684,12 @@ direct_dependencies:
 - espressif/esp_lcd_touch_gt911
 - espressif/esp_lvgl_adapter
 - espressif/esp_wifi_remote
+- espressif/mosquitto
 - espressif/usb
 - idf
 - lvgl/lvgl
 - waveshare/esp_lcd_st7703
 - waveshare/waveshare_boards
-manifest_hash: 8373ba010f1c7882e5c0b4407e23b84ac01b017f210ebed59cade15c42b4ad94
+manifest_hash: dc5171aa8d6f3184b7490b44bbbd7327d952a04103bbbc56627e2bc25128b8c9
 target: esp32p4
 version: 3.0.0

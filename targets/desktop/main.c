@@ -1,27 +1,54 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <SDL.h>
 #include "lvgl.h"
 #include "panel_gui.h"
+#include "panel_heishamon.h"
+#include "panel_mqtt_desktop.h"
+
+static volatile sig_atomic_t stop_requested;
+
+static void request_stop(int signal_number)
+{
+    (void)signal_number;
+    stop_requested = 1;
+}
 
 int main(int argc, char **argv)
 {
     int size = 720;
+    const char *prefix = PANEL_HEISHAMON_DEFAULT_PREFIX;
+    uint64_t stale_ms = PANEL_HEISHAMON_DEFAULT_STALE_MS;
     unsigned long duration_ms = 0;
     const char *screenshot = NULL;
     for(int i = 1; i < argc; ++i) {
         if(strcmp(argv[i], "--p4") == 0) size = 720;
         else if(strcmp(argv[i], "--s3") == 0) size = 480;
+        else if(strcmp(argv[i], "--prefix") == 0 && i + 1 < argc) prefix = argv[++i];
+        else if(strcmp(argv[i], "--stale-seconds") == 0 && i + 1 < argc) {
+            char *end;
+            unsigned long seconds = strtoul(argv[++i], &end, 10);
+            if (*end || seconds < 1 || seconds > 86400) {
+                fprintf(stderr, "Expiry must be between 1 and 86400 seconds\n");
+                return EXIT_FAILURE;
+            }
+            stale_ms = (uint64_t)seconds * 1000;
+        }
         else if(strcmp(argv[i], "--smoke-test") == 0) duration_ms = 3000;
         else if(strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
             screenshot = argv[++i];
             duration_ms = 100;
         }
         else {
-            fprintf(stderr, "Usage: %s [--p4|--s3] [--smoke-test] [--screenshot output.bmp]\n", argv[0]);
+            fprintf(stderr, "Usage: %s [--p4|--s3] [--smoke-test] [--screenshot output.bmp] [--prefix topic] [--stale-seconds seconds]\n", argv[0]);
             return EXIT_FAILURE;
         }
+    }
+    if (!panel_heishamon_configure(prefix, stale_ms)) {
+        fprintf(stderr, "Invalid HeishaMon prefix (1-96 bytes; no wildcards or leading/trailing slash)\n");
+        return EXIT_FAILURE;
     }
     /* Check video availability before LVGL's SDL driver creates its window. */
     if(SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -40,8 +67,17 @@ int main(int argc, char **argv)
     lv_sdl_window_set_resizeable(display, false);
     lv_sdl_mouse_create();
     panel_gui_start();
+    if (atexit(panel_mqtt_desktop_stop) != 0) {
+        fprintf(stderr, "Cannot register MQTT shutdown handler\n");
+        lv_deinit();
+        SDL_Quit();
+        return EXIT_FAILURE;
+    }
+    signal(SIGINT, request_stop);
+    signal(SIGTERM, request_stop);
+    (void)panel_mqtt_desktop_start();
     uint32_t started = SDL_GetTicks();
-    while(duration_ms == 0 || (uint32_t)(SDL_GetTicks() - started) < duration_ms) {
+    while(!stop_requested && (duration_ms == 0 || (uint32_t)(SDL_GetTicks() - started) < duration_ms)) {
         uint32_t delay = lv_timer_handler();
         SDL_Delay(delay > 10 ? 10 : (delay == 0 ? 1 : delay));
     }
@@ -61,6 +97,7 @@ int main(int argc, char **argv)
     }
     lv_deinit();
     SDL_Quit();
-    puts("Desktop smoke test completed.");
+    panel_mqtt_desktop_stop();
+    puts("Desktop session completed.");
     return EXIT_SUCCESS;
 }

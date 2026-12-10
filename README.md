@@ -4,15 +4,15 @@ Build your own firmware for a Waveshare touchscreen panel on **Linux or macOS**.
 You can build the firmware without connecting a board.
 
 This project is still in development. It currently shows a thermostat home screen for space heating (CV) and hot water
-(TANK), with Wi-Fi and, on the P4, wireless firmware updates. Heat pump controls and HeishaMon
-integration are not available yet.
+(TANK), with Wi-Fi, a built-in MQTT broker and wireless firmware updates on both boards.
+HeishaMon readings update the interface; heat pump controls are not available yet.
 
 ## Choose your board
 
 | Board | Build profile | Screen | Firmware updates |
 | --- | --- | --- | --- |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (31416) | `p4` | 720 × 720 | USB and Wi-Fi |
-| Waveshare ESP32-S3-Touch-LCD-4B (32052) | `s3` | 480 × 480 | USB only |
+| Waveshare ESP32-S3-Touch-LCD-4B (32052) | `s3` | 480 × 480 | USB and Wi-Fi |
 
 Use the profile that matches your board. The firmware files are not interchangeable.
 The P4 preset is for chip revision **3.0 or newer**; check your board before flashing.
@@ -205,27 +205,198 @@ Both profiles compile successfully on macOS. Display, touch, and networking
 still need physical board validation; a successful build does not prove that
 those features work on your hardware.
 
-## Update a P4 over Wi-Fi
+## S3 OTA partition layout
+
+The S3 uses two alternating OTA slots and **1 MiB of reserved SPIFFS storage**.
+The application slots are the largest equal slots that fit this 16 MiB layout.
+
+| Partition | Offset | Size |
+| --- | --- | --- |
+| `nvs` | `0x9000` | 24 KiB |
+| `phy_init` | `0xf000` | 4 KiB |
+| `otadata` | `0x10000` | 8 KiB |
+| `ota_0` | `0x20000` | 7.4375 MiB |
+| `ota_1` | `0x790000` | 7.4375 MiB |
+| `storage` | `0xf00000` | 1 MiB |
+
+**Upgrading an older USB-only S3 build requires a full USB installation first**,
+including the newly built bootloader, partition table, OTA selection data and
+application. Use the `idf.py ... flash` command above, not an application-only
+upload. An OTA upload cannot change the partition layout. Normal Wi-Fi updates
+then write only the inactive slot and retain rollback to the previous confirmed
+firmware. First USB installation has no previous OTA image to roll back to.
+
+SPIFFS remains reserved and unused; it is not history storage. This change does
+not add historical logging, energy integration, or a database.
+
+## Connect HeishaMon to the panel
+
+All targets include the same Espressif Mosquitto MQTT broker. It listens on TCP
+port **1883**, without a username, password, or TLS. No external broker is required.
+On P4 and S3 it starts once Wi-Fi has an IP address. On desktop it starts with the
+application and uses your computer's existing network connection.
+
+In HeishaMon's MQTT settings, enter the panel's IP address as the server, use
+port `1883`, and leave the username and password empty. Other MQTT clients can
+connect to the same address. A DHCP reservation on your router keeps the panel's
+address stable. On desktop, use the computer's LAN IP address instead of the
+panel's address; local MQTT clients can use `127.0.0.1`. Allow incoming TCP port
+1883 in the computer's firewall if HeishaMon connects over the LAN.
+
+The device logs show `Starting MQTT broker` followed by Mosquitto's
+`mosquitto version ... running` when the listener has started. You can check
+incoming messages from a computer with the Mosquitto command-line clients:
+
+```bash
+mosquitto_sub -h PANEL_IP -p 1883 -t 'panasonic_heat_pump/#' -v
+```
+
+Replace `PANEL_IP` with the panel's address and adjust the topic prefix if your
+HeishaMon configuration uses a different one. The broker routes MQTT messages between clients and processes HeishaMon sensor
+publications for the thermostat display. It does not send heat pump commands.
+Retained values are held in RAM and lost on a panel restart.
+
+Every incoming MQTT publication is logged, including topics outside the configured
+HeishaMon prefix. Each line contains client ID, topic, QoS, retain flag, payload
+length, and escaped payload. Desktop writes to its terminal; P4/S3 use the serial
+ESP-IDF log (`panel_mqtt`). Connection attempts are logged without passwords.
+Payload previews are limited to 128 bytes, topic previews to 128 bytes, and client
+IDs to 64 bytes; longer values are marked as truncated. These are console logs,
+not persistent history or an MQTT packet capture. Broker-generated Last Wills
+are not passed to this incoming-publication callback.
+
+The home screen shows flow and tank temperatures, targets, outdoor temperature,
+water flow, compressor frequency, electrical/thermal power, and instantaneous
+COP when the required readings are valid. Heating, DHW, standby, defrost, and
+reported fault states update from received feedback. The CV target uses zone 1's
+water target where available, otherwise the main target during space operation;
+it is not assumed to be a room temperature or curve correction.
+
+Use the same topic prefix on HeishaMon and the panel. Firmware settings are under
+**Aquarea Panel > HeishaMon MQTT topic prefix** and **HeishaMon value expiry** in
+menuconfig. Desktop accepts `--prefix TOPIC` and `--stale-seconds SECONDS`.
+The default prefix is `panasonic_heat_pump`, with an expiry of 360 seconds. This
+allows HeishaMon's normal 300-second full-data republish interval. For the
+five-second simulator, `--stale-seconds 30` gives faster loss detection.
+
+Each measurement expires independently; malformed values become unknown instead
+of retaining an old number. Explicit `LWT Offline` publications hide readings
+immediately; Online does not revive cleared readings without new measurements.
+The port's message callback does not include broker-generated Last Wills, so
+abrupt publisher loss is detected through expiry. A stopped broker also hides
+readings. There is no replay of retained data into the application on startup.
+
+COP uses the current operating mode's power readings. Extra-data-block power
+readings take precedence once observed; legacy readings are not mixed with them.
+COP stays unknown for missing/invalid/zero input power, idle or defrost operation,
+or power values carried over from a previous operating mode/valve cycle.
+Unchanged power readings may be older than their counterpart, as HeishaMon
+publishes on change; each must remain within its expiry. These are current
+values, not stored history or control feedback confirmation.
+
+Open the list button next to Settings for **Heat pump details**. It shows reported
+operating hours, heat pump starts, CV/tank backup heater hours, return temperature,
+delta T, water pressure, controller sensor temperature, heating control strategy,
+curve correction, and the selected power source. Scroll for additional readings.
+
+Counters are the latest totals reported by the heat pump, stored only in RAM.
+The panel does not increment them, derive daily totals, save history, or log to an
+SD card/database. A reported counter reset is displayed as received. Expired,
+invalid or offline counters show unknown, including distinguishing a real zero
+from missing data. No energy total is inferred by integrating power.
+
+The controller sensor is labelled separately; `Z1_Temp` is not treated as a room
+temperature because it can contain water temperature. Temperature sentinel values
+such as 127, -128 and -78 are rejected by sensor-specific ranges. A curve correction
+is shown only in weather-compensation mode and within -5 to +5 K; direct water
+temperature requests are never presented as a curve correction.
+
+The listener stays active across Wi-Fi reconnects. If broker startup fails, the
+interface stays available and the log reports the failure; restart the panel to
+retry. On desktop, closing the window or pressing Ctrl+C stops the broker and
+releases its port. If port 1883 is already in use, the application logs the error
+and keeps the interface open. Authentication is intentionally disabled for now.
+
+## Send simulated HeishaMon data
+
+Start the desktop application or use a panel running the broker, then open a
+second terminal in the project directory. Install the simulator dependency once:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r scripts/requirements.txt
+```
+
+Publish a CV heating simulation to the local desktop broker:
+
+```bash
+python scripts/heishamon_simulator.py 127.0.0.1
+```
+
+Replace `127.0.0.1` with a panel or another MQTT server's address as needed. The
+script uses plain TCP port 1883, without authentication, and publishes every five
+seconds until Ctrl+C. Temperatures, water flow, and compressor frequency vary
+slowly. Sensor values are retained; availability uses `LWT` with `Online` and
+`Offline`, including a Last Will for an interrupted connection.
+
+Other examples:
+
+```bash
+python scripts/heishamon_simulator.py 192.168.1.50 --mode dhw
+python scripts/heishamon_simulator.py --mode standby --once
+python scripts/heishamon_simulator.py --interval 2 --count 10
+python scripts/heishamon_simulator.py --prefix test_heat_pump --port 1883
+python scripts/heishamon_simulator.py --dry-run
+```
+
+`--dry-run` prints one snapshot without connecting or requiring Paho MQTT.
+`--once` sends one snapshot, marks the simulator Offline, and exits. Continuous
+runs and finite `--count` runs also mark it Offline when they stop normally.
+
+If the broker is unavailable, rejects the connection, or disconnects, the script
+keeps retrying with a 1–30 second backoff until Ctrl+C. Publishing resumes after
+reconnection. Interrupted updates are retried and do not consume `--count`;
+`--once` also waits for a successful update rather than exiting after a connection
+failure.
+
+The simulator follows the [official HeishaMon topics](https://github.com/Egyras/HeishaMon/blob/master/MQTT-Topics.md)
+under the default prefix `panasonic_heat_pump`. It models one zone with weather
+compensation, water temperature control, and a DHW tank. Power readings use the
+legacy `main/Heat_Power_*` and `main/DHW_Power_*` topics in watts; this is not a
+profile for every Aquarea model. COP is derived from power values rather than
+published as an invented sensor topic. The script sends sensor data only, with
+no commands or command handling.
+
+Use a separate test broker or `--prefix` when a real HeishaMon already publishes
+to the same server, so test values do not replace its readings. The panel's GUI
+updates while the simulator is running. It returns to unknown values when the
+simulator publishes Offline on exit, or when readings expire.
+
+## Update over Wi-Fi (P4 and S3)
 
 After the first USB installation with Wi-Fi configured:
 
 1. Find `Update page: http://.../` in the device logs.
 2. Open that address in a browser on the same local network.
 3. Wait until the page says it is ready.
-4. Select `build/p4/aquarea_panel.bin` and click **Install update**.
+4. Select the application for your board (`build/p4/aquarea_panel.bin` or
+   `build/s3/aquarea_panel_s3.bin`) and click **Install update**.
 5. Keep the panel powered until it restarts, then reopen the page to check its version.
 
 The update page has no password. Use it on a trusted local network. Upload only
-the P4 application file, not a bootloader or partition table. The S3 does not
-support Wi-Fi updates.
+the application for the matching board, not a bootloader or partition table.
+The server validates the chip type and project before selecting the inactive slot.
 
-Alternatively, upload an already built P4 image from the terminal:
+Alternatively, upload an already built image from the terminal:
 
 ```bash
-./upload.sh 192.168.1.50
+./upload.sh p4 192.168.1.50
+./upload.sh s3 192.168.1.51
 ```
 
-Replace the address with your panel's address. This command uploads the existing
+Replace the address with your panel's address and choose its profile. Omitting
+the profile defaults to P4 for existing scripts. This command uploads the existing
 firmware; it does not build it. If an upload is interrupted, reconnect and check
 the firmware version before trying again.
 
@@ -275,8 +446,9 @@ their own licenses. Project documentation and application text are in English.
 ## Run the interface on your computer
 
 The desktop target runs the shared LVGL thermostat interface in a window. Use the mouse
-as a touchscreen. ESP-IDF and a connected board are not required. This is a GUI
-preview; it does not emulate ESP32 hardware, Wi-Fi, or OTA.
+as a touchscreen. It also runs the same MQTT broker on port 1883. ESP-IDF and a
+connected board are not required. The computer supplies networking; this target
+does not emulate ESP32 hardware or provide firmware OTA updates.
 
 Install CMake, Git, a C/C++ compiler, and SDL2 development files:
 
@@ -297,7 +469,8 @@ Use `--s3` instead of `--p4` for a 480 × 480 window; the default is 720 × 720.
 Close the window to exit. Both sizes use LVGL 9.3.0, matching the P4; the S3
 firmware uses LVGL 9.5.0, so its appearance still needs checking on the board.
 
-The first configuration downloads a pinned LVGL version into `build/desktop/`.
+The first configuration downloads pinned LVGL and Espressif Mosquitto sources
+into `build/desktop/`. No separate Mosquitto service needs to be installed.
 SDL2 must already be installed; the build never downloads SDL2.
 A graphical desktop session is required for an interactive window.
 
@@ -309,8 +482,10 @@ SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software \
 ```
 
 This checks startup and rendering, not real touch input or board performance.
+The broker also runs during smoke tests and screenshots.
 Use `--screenshot output.bmp` to save a preview and exit.
 
-The home screen shows unknown values until HeishaMon is integrated. The settings
-button opens a placeholder panel; configuration and heat pump control are not yet
-available.
+The home screen updates from HeishaMon messages on the configured prefix.
+Missing, invalid, offline, or expired readings remain unknown. The settings button
+opens a placeholder panel; runtime configuration and heat pump control are not
+yet available.

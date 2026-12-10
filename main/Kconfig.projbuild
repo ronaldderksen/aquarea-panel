@@ -2,13 +2,13 @@ menu "Aquarea Panel"
 
 config AQUAREA_OTA_ENABLED
     bool
-    default y if IDF_TARGET_ESP32P4
+    default y if IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S3
     default n
     select BOOTLOADER_APP_ROLLBACK_ENABLE
     help
         OTA firmware must explicitly confirm a successful startup. This also
-        enables rollback for existing P4 sdkconfig files from the original demo.
-        The S3 profile has no OTA and does not enable rollback.
+        enables rollback for existing P4 and S3 sdkconfig files. Both boards
+        use two alternating application slots and a local HTTP upload page.
 
 config AQUAREA_WIFI_SSID
     string "Wi-Fi SSID"
@@ -23,5 +23,21 @@ config AQUAREA_WIFI_PASSWORD
     help
         WPA2/WPA3 password (8-63 bytes, or a 64-digit hexadecimal PSK).
         This configuration is embedded in the firmware; do not commit secrets.
+
+config AQUAREA_HEISHAMON_PREFIX
+    string "HeishaMon MQTT topic prefix"
+    default "panasonic_heat_pump"
+    help
+        Must match HeishaMon. No leading/trailing slash or MQTT wildcards.
+        Maximum 96 bytes. Only sensor topics beneath this prefix are processed.
+
+config AQUAREA_HEISHAMON_STALE_SECONDS
+    int "HeishaMon value expiry (seconds)"
+    range 1 86400
+    default 360
+    help
+        Values become unknown after this period without a fresh publication.
+        Keep this longer than HeishaMon's full-data republish interval (normally
+        300 seconds), since unchanged values need not be published every cycle.
 
 endmenu

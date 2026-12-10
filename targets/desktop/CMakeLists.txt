@@ -28,7 +28,10 @@ FetchContent_Declare(lvgl
 FetchContent_MakeAvailable(lvgl)
 target_link_libraries(lvgl PUBLIC SDL2::SDL2 m)
 
-add_executable(aquarea_panel_desktop main.c ../../main/panel_gui.c)
+add_subdirectory(mosquitto)
+
+add_executable(aquarea_panel_desktop main.c panel_mqtt_desktop.c
+    ../../main/panel_gui.c ../../main/panel_mqtt_broker.c ../../main/panel_heishamon.c)
 target_include_directories(aquarea_panel_desktop PRIVATE ../../main)
-target_link_libraries(aquarea_panel_desktop PRIVATE lvgl::lvgl)
+target_link_libraries(aquarea_panel_desktop PRIVATE lvgl::lvgl aquarea_mosquitto)
 target_compile_options(aquarea_panel_desktop PRIVATE -Wall -Wextra -Werror)

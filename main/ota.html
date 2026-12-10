@@ -13,7 +13,7 @@ button:disabled{opacity:.5}progress{width:100%;margin-top:1.5rem}#status{white-s
 <main>
 <h1>Update Aquarea Panel</h1>
 <p id="version">Loading firmware information…</p>
-<p>Select the application firmware <strong>aquarea_panel.bin</strong>. Keep the panel connected to power until it has restarted.</p>
+<p>Select the application firmware <strong id="firmware-name">.bin file for this panel</strong>. Keep the panel connected to power until it has restarted.</p>
 <label for="firmware">Firmware file</label>
 <input id="firmware" type="file" accept=".bin,application/octet-stream">
 <br><button id="upload" type="button">Install update</button>
@@ -31,7 +31,8 @@ async function loadVersion() {
     if (!response.ok) throw new Error('Status unavailable');
     const data = await response.json();
     ready = data.ready;
-    document.getElementById('version').textContent = `Version ${data.version} · ${data.slot} · up to ${Math.floor(data.capacity / 1048576)} MiB`;
+    document.getElementById('firmware-name').textContent = data.firmware || '.bin file for this panel';
+    document.getElementById('version').textContent = `Version ${data.version} · ${data.slot} · up to ${data.capacity / 1048576} MiB`;
     if (!ready) {
       status.textContent = 'Startup checks are still running. Try again in a few seconds.';
       setTimeout(loadVersion, 3000);

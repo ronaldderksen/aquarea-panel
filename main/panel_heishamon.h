@@ -1,0 +1,71 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define PANEL_HEISHAMON_DEFAULT_PREFIX "panasonic_heat_pump"
+#define PANEL_HEISHAMON_DEFAULT_STALE_MS 360000
+#define PANEL_HEISHAMON_PREFIX_MAX 96
+
+typedef enum {
+    PANEL_HM_FLOW_TEMP, PANEL_HM_RETURN_TEMP, PANEL_HM_FLOW_TARGET,
+    PANEL_HM_ZONE_TARGET, PANEL_HM_TANK_TEMP, PANEL_HM_TANK_TARGET,
+    PANEL_HM_OUTDOOR_TEMP, PANEL_HM_FLOW_RATE, PANEL_HM_COMPRESSOR,
+    PANEL_HM_POWER_STATE, PANEL_HM_VALVE, PANEL_HM_MODE, PANEL_HM_DEFROST,
+    PANEL_HM_HEAT_IN, PANEL_HM_HEAT_OUT, PANEL_HM_DHW_IN, PANEL_HM_DHW_OUT,
+    PANEL_HM_COOL_IN, PANEL_HM_COOL_OUT,
+    PANEL_HM_EXTRA_HEAT_IN, PANEL_HM_EXTRA_HEAT_OUT,
+    PANEL_HM_EXTRA_DHW_IN, PANEL_HM_EXTRA_DHW_OUT,
+    PANEL_HM_EXTRA_COOL_IN, PANEL_HM_EXTRA_COOL_OUT,
+    PANEL_HM_WATER_PRESSURE, PANEL_HM_CONTROLLER_TEMP,
+    PANEL_HM_HEATING_MODE, PANEL_HM_ZONE_REQUEST,
+    PANEL_HM_FIELD_COUNT,
+} panel_hm_field_t;
+
+typedef enum {
+    PANEL_HM_OPERATING_HOURS, PANEL_HM_STARTS,
+    PANEL_HM_CV_HEATER_HOURS, PANEL_HM_TANK_HEATER_HOURS,
+    PANEL_HM_COUNTER_COUNT,
+} panel_hm_counter_t;
+
+typedef enum {
+    PANEL_HM_POWER_UNKNOWN, PANEL_HM_POWER_LEGACY, PANEL_HM_POWER_EXTRA,
+} panel_hm_power_source_t;
+
+typedef enum {
+    PANEL_HM_WAITING, PANEL_HM_LIVE, PANEL_HM_OFFLINE,
+    PANEL_HM_STALE, PANEL_HM_UNAVAILABLE,
+} panel_hm_status_t;
+
+typedef struct {
+    bool known;
+    float value;
+    uint64_t updated_ms;
+} panel_hm_reading_t;
+
+typedef struct {
+    bool known;
+    uint32_t value;
+    uint64_t updated_ms;
+} panel_hm_counter_reading_t;
+
+typedef struct {
+    panel_hm_status_t status;
+    panel_hm_reading_t fields[PANEL_HM_FIELD_COUNT];
+    panel_hm_counter_reading_t counters[PANEL_HM_COUNTER_COUNT];
+    panel_hm_power_source_t power_source;
+    panel_hm_reading_t delta_t, curve_correction;
+    bool error_known;
+    char error[12];
+    bool cop_known;
+    float cop;
+    panel_hm_reading_t electrical_power, thermal_power;
+} panel_hm_snapshot_t;
+
+/* Configure before starting the broker; resets the bounded current-value model. */
+bool panel_heishamon_configure(const char *prefix, uint64_t stale_ms);
+/* Payloads are length-delimited, not necessarily strings. No GUI calls here. */
+bool panel_heishamon_receive(const char *topic, const void *payload, size_t length, uint64_t now_ms);
+void panel_heishamon_snapshot(uint64_t now_ms, panel_hm_snapshot_t *snapshot);
+void panel_heishamon_transport_lost(void);

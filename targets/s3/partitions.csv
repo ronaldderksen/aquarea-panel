@@ -1,6 +1,9 @@
-# Single application slot for ESP32-S3-Touch-LCD-4B, 16 MiB flash; no OTA.
+# ESP32-S3: 16 MiB flash, two maximal equal OTA slots, 1 MiB reserved SPIFFS.
+# Preserve the existing NVS and PHY offsets. Application offsets align to 64 KiB.
 # Name,   Type, SubType, Offset,   Size, Flags
 nvs,      data, nvs,     0x9000,   0x6000,
 phy_init, data, phy,     0xf000,   0x1000,
-factory,  app,  factory, 0x10000,  8M,
-storage,  data, spiffs,  0x810000, 7M,
+otadata,  data, ota,     0x10000,  0x2000,
+ota_0,    app,  ota_0,   0x20000,  0x770000,
+ota_1,    app,  ota_1,   0x790000, 0x770000,
+storage,  data, spiffs,  0xf00000, 1M,

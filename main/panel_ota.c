@@ -18,6 +18,17 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
+#if CONFIG_IDF_TARGET_ESP32S3
+#define PANEL_OTA_CHIP_ID ESP_CHIP_ID_ESP32S3
+#define PANEL_OTA_FILENAME "aquarea_panel_s3.bin"
+#elif CONFIG_IDF_TARGET_ESP32P4
+#define PANEL_OTA_CHIP_ID ESP_CHIP_ID_ESP32P4
+#define PANEL_OTA_FILENAME "aquarea_panel.bin"
+#else
+#error "OTA is supported only on the ESP32-P4 and ESP32-S3 profiles"
+#endif
+
+
 static const char *TAG = "panel_ota";
 static atomic_uint gui_ticks;
 static atomic_bool upload_ready;
@@ -89,9 +100,9 @@ static esp_err_t status_get(httpd_req_t *request)
     }
     char response[192];
     snprintf(response, sizeof(response),
-             "{\"version\":\"%s\",\"slot\":\"%s\",\"capacity\":%lu,\"ready\":%s}",
+             "{\"version\":\"%s\",\"slot\":\"%s\",\"capacity\":%lu,\"firmware\":\"%s\",\"ready\":%s}",
              version, running ? running->label : "unknown",
-             (unsigned long)(next ? next->size : 0),
+             (unsigned long)(next ? next->size : 0), PANEL_OTA_FILENAME,
              atomic_load(&upload_ready) && !atomic_load(&reboot_pending) ? "true" : "false");
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
@@ -117,7 +128,7 @@ static bool validate_header(void *context, const void *buffer)
     memcpy(&header, buffer, sizeof(header));
     memcpy(&description, (const uint8_t *)buffer + sizeof(header) + sizeof(esp_image_segment_header_t),
            sizeof(description));
-    if (header.magic != ESP_IMAGE_HEADER_MAGIC || header.chip_id != ESP_CHIP_ID_ESP32P4 ||
+    if (header.magic != ESP_IMAGE_HEADER_MAGIC || header.chip_id != PANEL_OTA_CHIP_ID ||
         header.hash_appended != 1 || description.magic_word != ESP_APP_DESC_MAGIC_WORD ||
         strncmp(description.project_name, esp_app_get_description()->project_name,
                 sizeof(description.project_name)) != 0) {
@@ -169,7 +180,7 @@ static esp_err_t update_post(httpd_req_t *request)
     char content_type[40];
     if (httpd_req_get_hdr_value_str(request, "Content-Type", content_type, sizeof(content_type)) != ESP_OK ||
         strcmp(content_type, "application/octet-stream") != 0) {
-        return reply(request, "415 Unsupported Media Type", "Upload only the raw aquarea_panel.bin file.");
+        return reply(request, "415 Unsupported Media Type", "Upload only the raw application .bin file for this panel.");
     }
     upload_context_t upload = {
         .request = request,

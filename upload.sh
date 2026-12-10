@@ -1,17 +1,33 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 1 || "$1" == "--help" || "$1" == "-h" ]]; then
-    echo "Usage: $0 <ip-address|http://address[:port]>"
-    echo "Uploads only build/p4/aquarea_panel.bin; does not build firmware."
-    if [[ $# -eq 1 && ( "$1" == "--help" || "$1" == "-h" ) ]]; then
-        exit 0
-    fi
+usage() {
+    echo "Usage: $0 [p4|s3] <ip-address|http://address[:port]>"
+    echo "Uploads the selected profile's application binary; default: p4. Does not build firmware."
+}
+if [[ $# -eq 1 && ( "$1" == "--help" || "$1" == "-h" ) ]]; then
+    usage
+    exit 0
+fi
+profile=p4
+if [[ $# -eq 2 ]]; then
+    case "$1" in
+        p4|s3) profile="$1" ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    address="$2"
+elif [[ $# -eq 1 && "$1" != p4 && "$1" != s3 ]]; then
+    address="$1"
+else
+    usage >&2
     exit 2
 fi
 
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-firmware="${project_dir}/build/p4/aquarea_panel.bin"
+case "$profile" in
+    p4) firmware="${project_dir}/build/p4/aquarea_panel.bin" ;;
+    s3) firmware="${project_dir}/build/s3/aquarea_panel_s3.bin" ;;
+esac
 if [[ ! -f "$firmware" || ! -r "$firmware" || ! -s "$firmware" ]]; then
     echo "No readable firmware found: ${firmware}" >&2
     exit 1
@@ -21,10 +37,10 @@ if ! command -v curl >/dev/null 2>&1; then
     exit 1
 fi
 
-case "$1" in
-    http://*|https://*) base_url="$1" ;;
+case "$address" in
+    http://*|https://*) base_url="$address" ;;
     *://*) echo "Use an HTTP or HTTPS address." >&2; exit 2 ;;
-    *) base_url="http://$1" ;;
+    *) base_url="http://$address" ;;
 esac
 endpoint="${base_url%/}/api/update"
 response_file="$(mktemp "${TMPDIR:-/tmp}/aquarea-ota-response.XXXXXX")"

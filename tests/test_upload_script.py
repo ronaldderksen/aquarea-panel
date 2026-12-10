@@ -67,6 +67,32 @@ class UploadScriptTest(unittest.TestCase):
         self.assertIn("Update accepted", result.stdout)
         self.assertEqual(self.firmware.read_bytes(), self.data)
 
+    def test_explicit_s3_uploads_only_s3_application(self):
+        s3 = self.root / "build/s3/aquarea_panel_s3.bin"
+        s3.parent.mkdir(parents=True)
+        payload = b"selected-s3-image" * 128
+        s3.write_bytes(payload)
+        server, requests = self.serve(202)
+        result = self.invoke("s3", f"127.0.0.1:{server.server_port}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [("/api/update", "application/octet-stream", payload)])
+        self.assertNotIn("BUILD_SHOULD_NOT_RUN", result.stderr)
+
+    def test_explicit_p4_and_missing_s3_never_fall_back(self):
+        server, requests = self.serve(202)
+        result = self.invoke("p4", f"127.0.0.1:{server.server_port}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests[0][2], self.data)
+        result = self.invoke("s3", f"127.0.0.1:{server.server_port}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("build/s3/aquarea_panel_s3.bin", result.stderr)
+        self.assertEqual(len(requests), 1)
+
+    def test_invalid_profiles_and_missing_destination(self):
+        self.assertEqual(self.invoke("s3").returncode, 2)
+        self.assertEqual(self.invoke("other", "127.0.0.1:1").returncode, 2)
+        self.assertEqual(self.invoke("s3", "127.0.0.1:1", "extra").returncode, 2)
+
     def test_http_error_is_returned_without_retry(self):
         server, requests = self.serve(400)
         result = self.invoke(f"http://127.0.0.1:{server.server_port}/")

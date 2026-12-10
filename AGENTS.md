@@ -25,8 +25,10 @@ context in future sessions; later user instructions take precedence.
   by the 4B. Also distinguish it from the separate 86-Panel-ETH-2RO variant.
 - Added at the user's request on December 7, 2026: a build for the
   **ESP32-S3-Touch-LCD-4B**, product number **32052**, 480 × 480, 16 MB flash,
-  8 MB PSRAM, and native Wi-Fi. Use the same application code. **The S3 has no OTA**;
-  updates use USB. The P4 retains OTA. P4 build artifacts may be removed if needed,
+  8 MB PSRAM, and native Wi-Fi. Use the same application code. **The S3 now has OTA**
+  (user decision, December 10, 2026), with rollback and a password-free upload page.
+  An older USB-only S3 installation needs a full USB migration first.
+  P4 build artifacts may be removed if needed,
   but this is not an instruction to remove P4 support.
 - The panel must communicate with HeishaMon independently over Wi-Fi, without
   depending on Home Assistant, Homey, a Raspberry Pi, or an external server.
@@ -65,8 +67,9 @@ context in future sessions; later user instructions take precedence.
   `targets/p4/components/`. The repository root contains only shared files and
   directories. Do not mix these configurations or use `set-target` to switch chips
   within the same build directory.
-- `upload.sh <ip-address|url>` uses curl to upload only the standard build
-  `build/p4/aquarea_panel.bin`. **This script must not build firmware** or activate
+- `upload.sh [p4|s3] <ip-address|url>` uses curl to upload only the selected build
+  (`build/p4/aquarea_panel.bin` or `build/s3/aquarea_panel_s3.bin`); omitted profile
+  defaults to P4 for backward compatibility. **This script must not build firmware** or activate
   ESP-IDF. No automatic retries; check an uncertain outcome before trying again.
 
 ## Functional requirements for the final panel
@@ -106,9 +109,8 @@ context in future sessions; later user instructions take precedence.
 - Keep hardware/display/touch, Wi-Fi, broker/client, HeishaMon, data model, GUI,
   configuration, and OTA modular. NVS is for persistent settings.
 - Espressif's Mosquitto port (`espressif/mosquitto`, in `esp-protocols`) is the
-  preferred broker candidate investigated so far; ESP-MQTT is the client
-  candidate. These have not yet been integrated. Do not implement the MQTT
-  protocol from scratch.
+  embedded broker; ESP-MQTT remains a candidate for a future local client.
+  Do not implement the MQTT protocol from scratch.
 - The panel must run 24/7. Account for reconnects, timeouts, watchdogs, bounded
   memory use, resource cleanup, power loss, and stale or missing data. The heat
   pump must keep operating normally when the panel is off.
@@ -149,13 +151,13 @@ context in future sessions; later user instructions take precedence.
 ## Addition — S3 build profile, December 7, 2026
 
 - Both profiles use `main/main.c` and `main/panel_wifi.c`. `main/panel_ota.c`,
-  `main/ota_upload.c`, and the upload page are included only for the P4.
-  `AQUAREA_OTA_ENABLED` is active only on the P4.
+  `main/ota_upload.c`, and the upload page were initially P4-only. This restriction
+  was superseded by the user's S3 OTA decision on December 10, 2026.
 - S3 uses Waveshare BSP 2.0.0 and LVGL 9.5.0 from the official example. The P4
   retains its existing BSP and LVGL 9.3.0. Check both builds after shared GUI
   changes, because not every new LVGL API exists in both minor versions.
-- S3 has an 8 MiB factory application slot and 7 MiB SPIFFS, without OTA selection
-  data. Do not include rollback selection or an HTTP upload page in S3 firmware.
+- The initial S3 layout had an 8 MiB factory application slot and 7 MiB SPIFFS,
+  without OTA. Superseded by the December 10, 2026 OTA layout described below.
 - The Xtensa tools for S3 have been added to the existing ESP-IDF installation.
   Both profiles compile with ESP-IDF 6.1.1. The S3 ELF has been checked: the
   shared application is present, OTA/HTTP server functions are absent, and
@@ -241,3 +243,180 @@ context in future sessions; later user instructions take precedence.
   Run firmware builds only when the user explicitly requests them. Do not
   automatically build firmware after GUI edits. This overrides earlier
   instructions to build affected firmware profiles after application changes.
+
+## Embedded MQTT broker — December 10, 2026
+
+- Both IDF profiles depend on `espressif/mosquitto` pinned to `2.0.20~9`.
+  `main/panel_mqtt.c` waits for `panel_wifi_state() == PANEL_WIFI_CONNECTED`,
+  then runs one Mosquitto instance in an 8192-byte FreeRTOS task at priority 3.
+- Listen on `0.0.0.0:1883`, TCP, no TLS and no authentication, as explicitly
+  requested for this stage. Configurable MQTT authentication remains a future
+  requirement. Desktop uses the same component and shared broker configuration.
+- Keep the broker/listener alive across Wi-Fi reconnects. Never start multiple
+  instances: upstream uses global state. No automatic retry after broker exit,
+  because upstream early initialization failures can retain resources. Log the
+  failure without rebooting the GUI; restarting the panel retries startup.
+- This stage only routes messages between MQTT clients, including HeishaMon.
+  No local MQTT client, HeishaMon parsing, GUI data updates, control commands,
+  persistent MQTT database, or history has been added. Upstream retained data
+  lives in RAM. The public port API does not expose packet/queue memory limits;
+  account for this limitation before broadening use beyond a few local clients.
+- Physical listener, reconnect, heap, and sustained-traffic validation on S3/P4
+  are still required. Firmware builds run only on the user's explicit request.
+- Host startup checks: `python3 tests/test_panel_mqtt.py`, after dependency
+  resolution. They use the actual Mosquitto API header and mock Wi-Fi/tasks;
+  they do not prove network interoperability or compile either firmware.
+
+## Feature parity — December 10, 2026
+
+- Desktop, P4, and S3 must provide the same application features. Share GUI,
+  MQTT configuration, HeishaMon processing, and future control logic; isolate
+  platform lifecycle and hardware access. Both firmware targets now support OTA
+  and rollback. Desktop uses the host network, not emulated Wi-Fi or firmware OTA.
+- `main/panel_mqtt_broker.c` owns the shared broker configuration/run/stop API.
+  The existing `main/panel_mqtt.c` is its FreeRTOS/Wi-Fi lifecycle adapter.
+  Desktop's `panel_mqtt_desktop.c` runs the same broker in a pthread and joins it
+  on normal exit, window close, SIGINT, or SIGTERM. No independent MQTT daemon
+  or external broker is required. Failure to bind logs an error without closing
+  the GUI. Only one instance can own port 1883 on the same host.
+- Desktop fetches the published `espressif/mosquitto` 2.0.20~9 archive with a
+  pinned SHA-256. Its native CMake adapter reuses the upstream source list,
+  excludes IDF's libc overrides, and substitutes a POSIX monotonic clock and
+  explicit unsupported-TLS functions (all targets currently use plain TCP).
+  Native per-source symbol renames preserve upstream auth/deferred-mux wrappers
+  without GNU ld --wrap, allowing the same design on Linux and macOS. Sources
+  and licenses in fetched/managed components are not edited.
+- Test real desktop routing/lifecycle with `python3 tests/test_desktop_mqtt.py`
+  after building desktop and installing `paho-mqtt==2.1.0` in a test environment.
+  Tests require a free local port 1883 and use SDL dummy video. They cover both
+  display sizes, QoS 0/1, wildcard subscriptions, binary and retained payloads,
+  Last Will, shutdown with live clients, occupied-port failure, and screenshot
+  shutdown. These checks do not replace physical board validation.
+
+## HeishaMon test publisher — December 10, 2026
+
+- `scripts/heishamon_simulator.py` publishes retained sensor strings on official
+  `panasonic_heat_pump/main/*` topics, with configurable host, port, prefix,
+  interval, count/once, and heating/DHW/standby modes. `--dry-run` needs no Paho.
+- It models a fictional one-zone, water-controlled, weather-compensated system
+  with a DHW tank and legacy `main/*` power readings in watts (200 W steps).
+  Do not treat its values or configuration as the user's actual installation.
+  No extra-data-block topics, invented COP topic, or control commands are sent.
+- Availability uses retained Online/Offline on `LWT`; normal exit publishes
+  Offline and abrupt disconnect relies on the broker's Last Will. Dependencies
+  are pinned in `scripts/requirements.txt`. Keep `.venv/` out of Git.
+- Desktop MQTT integration tests also execute all three simulator modes, check
+  retained readings/status and verify Last Will after killing the simulator.
+- If the user already has desktop listening on port 1883, use
+  `AQUAREA_TEST_MQTT_EXTERNAL=1` for the desktop test script. It runs only the
+  simulator tests on unique prefixes and does not stop or restart that broker.
+
+- Simulator connection failures and rejected connections must not terminate the
+  publisher. Paho retries with 1–30 second backoff; the main loop waits until
+  connected or explicitly stopped. Retry interrupted snapshots without advancing
+  `--count`, and remain responsive to SIGINT/SIGTERM while disconnected.
+- `tests/test_simulator_reconnect.py` uses a tiny native harness for the already
+  built desktop Mosquitto library on an ephemeral port. It tests rejection then
+  acceptance, broker absence beyond ten seconds, broker restart, and stopping
+  while disconnected, without touching an existing listener or building firmware.
+
+## Live HeishaMon readings — December 10, 2026
+
+- `main/panel_heishamon.c` is a bounded, shared current-value model. Its exact
+  topic/payload parser accepts only configured-prefix sensor/status topics and
+  validates decimal values, ranges, enums and fault strings. No JSON, commands,
+  or MQTT protocol implementation was added. Binary/NUL, overlong, non-finite,
+  and invalid payloads invalidate their reading rather than preserving old data.
+- `panel_mqtt_broker.c` calls the model from the public incoming-message callback.
+  A shared pthread mutex serializes model updates and snapshot reads on all
+  targets; no LVGL call is made from the MQTT worker. `panel_time.h` supplies
+  monotonic milliseconds (ESP timer or POSIX clock). IDF requires pthread.
+- The GUI refreshes snapshots once per second, including temperatures, targets,
+  outdoor/flow/COP, compressor/power, operating state and fault code. CV means
+  water flow temperature. Prefer Z1 water target; only fall back to main target
+  when the three-way valve confirms space operation. Never reinterpret a curve
+  correction or room target as a flow target.
+- Prefix defaults to `panasonic_heat_pump`; per-reading expiry defaults to 360 s,
+  longer than HeishaMon's default 300 s full-data republish interval. Firmware
+  uses Kconfig AQUAREA_HEISHAMON_PREFIX / AQUAREA_HEISHAMON_STALE_SECONDS;
+  desktop has --prefix / --stale-seconds. Settings UI remains a placeholder.
+- Explicit incoming Offline invalidates readings; subsequent Online alone does
+  not restore them. The broker port's public message callback skips generated
+  Last Wills, so unexpected publisher loss is detected by expiry. No local
+  subscriber/retained-state replay has been added. Broker exit invalidates state.
+- COP selects heating/cooling/DHW power by reported mode and valve. Once any
+  extra power topic is observed, never fall back to or combine legacy power.
+  Require valid fresh power, a running compressor/power state, known non-defrost
+  state, input >0, output >0, and power readings from the current mode/valve
+  cycle. Allow a 2 s publication burst when checking transitions. Otherwise
+  display unknown. This is instantaneous COP, not averaging or history.
+- Test model parsing, timestamps, COP, concurrency with tests/test_heishamon.py;
+  broker callback wiring with tests/test_panel_mqtt.py; and real LVGL updates,
+  faults, Offline and settings in both sizes with tests/test_heishamon_gui.py.
+  These are host tests, not firmware builds or physical-board validation.
+
+## MQTT console logging
+
+- The shared broker callback logs every incoming PUBLISH before prefix filtering,
+  with escaped client/topic/payload, QoS, retain and original byte length.
+  CONNECT callbacks accept anonymous clients and log only their client ID.
+- Desktop logs to stderr; firmware uses ESP_LOGI with tag panel_mqtt. Logging
+  uses bounded stack buffers: 128 payload bytes, 128 topic bytes, 64 client bytes,
+  expanded at most fourfold for escaping. Truncation is explicitly marked.
+  Never treat payloads as NUL-terminated strings or log credentials.
+- This is console diagnostics, not disk/SD history or every MQTT control packet.
+  Upstream's callback still omits broker-generated Wills. Existing broker logs
+  report disconnects. Host callback tests cover binary payloads and truncation.
+
+## Current counters and diagnostic details — December 10, 2026
+
+- No history is wanted at this stage (reconfirmed explicitly). Keep only latest
+  values in RAM. Read Operations_Hours, Operations_Counter and Room/DHW heater
+  operation hours directly; do not increment, integrate, aggregate, or persist
+  them. No energy counters were present in the user's capture; do not invent any.
+- Counters use a separate validated uint32_t type, preserving exact integers,
+  reported resets, real zero values, and per-value expiry/Offline invalidation.
+- The list button beside Settings opens a live, scrollable details screen shared
+  across targets: counters, return/delta T, pressure, controller sensor, control
+  mode, curve shift and power source. It adds no SD/database/history facility.
+- Controller sensor is explicitly Room_Thermostat_Temp, not confirmed room
+  control. Do not map Z1_Temp to room temperature (51 °C in the actual capture).
+  Curve correction requires Heating_Mode=0 and request in [-5,+5]; mode=1 is
+  direct water control. Sensor sentinel values must remain unknown.
+- Extra power blocks take precedence once actually observed and suppress legacy
+  power readings. A legacy -200 is invalid, but an unsupported cooling channel
+  alone must not falsely identify an extra-data model. Expose power source in
+  details. COP may use on-change readings with different timestamps if both are
+  fresh. On actual mode/valve change, exclude earlier-cycle power values, allowing
+  2 s for one decoded publication burst. There is no power integration/history.
+
+## S3 OTA migration — December 10, 2026
+
+- The user explicitly superseded the previous S3 USB-only rule and requested
+  OTA, exactly 1 MiB reserved data, and the largest possible alternating slots.
+  S3 now uses ota_0/ota_1 of 0x770000 bytes (7.4375 MiB) at 0x20000/0x790000;
+  storage is 1 MiB at 0xf00000 and ends at 16 MiB. Keep the existing NVS/PHY
+  locations; add 8 KiB otadata at 0x10000. No factory slot is retained.
+- Both IDF targets include the shared HTTP upload page, upload flow and startup
+  confirmation supervisor. AQUAREA_OTA_ENABLED selects bootloader rollback on
+  both targets, including existing local sdkconfig files. OTA remains password
+  free. Header validation checks the target-specific chip ID and project name;
+  status reports the correct application filename and exact slot capacity.
+- A pre-OTA S3 installation requires a full USB flash of the newly generated
+  bootloader, table, otadata initial image and application. Do not attempt to
+  migrate partitions by uploading only an application image. Do not flash or
+  erase a board without explicit authorization. Reserved SPIFFS remains unused,
+  with no history, SD logging or database added.
+- upload.sh accepts an explicit p4/s3 profile; its original address-only form
+  still selects P4. Never build inside upload.sh, guess another profile, or
+  automatically retry an upload after an uncertain result.
+- The user explicitly requested the S3 validation build. It passed with IDF
+  6.1.1: application 1,275,584 bytes; both generated application and bootloader
+  configs have rollback enabled, AQUAREA_OTA_ENABLED is active, and flash args
+  include otadata at 0x10000 and application at 0x20000. No board was flashed;
+  real Wi-Fi upload/rollback still need physical validation.
+- Check layouts without compiling via tests/test_partitions.py (uses IDF's
+  official CSV/binary parser). Upload flow host tests run with
+  `HOST_CC=clang python3 tests/test_ota_upload.py` on this host because the default
+  compiler's sanitizer runtime is unavailable; upload script tests use a local
+  HTTP stub and verify profile selection, no build, no fallback and no retries.
