@@ -15,7 +15,7 @@ config AQUAREA_WIFI_SSID
     default ""
     help
         Name of your 2.4 GHz Wi-Fi network. Empty disables networking; the
-        graphical demo can still be built and started without credentials.
+        thermostat interface can still be built and started without credentials.
 
 config AQUAREA_WIFI_PASSWORD
     string "Wi-Fi password"

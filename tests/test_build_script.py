@@ -60,9 +60,38 @@ class BuildScriptTest(unittest.TestCase):
         self.environment['IDF_PATH'] = str(external)
         self.assert_profile(self.invoke('s3'), 's3', 'esp32s3')
 
-    def test_neighboring_installation_builds_p4_by_default(self):
+    def test_neighboring_installation_builds_explicit_p4(self):
         self.fake_idf(self.root / "esp-idf")
-        self.assert_profile(self.invoke(), 'p4', 'esp32p4')
+        self.assert_profile(self.invoke('p4'), 'p4', 'esp32p4')
+
+    def test_desktop_default_and_explicit_profile_skip_idf(self):
+        tools = self.root / "desktop tools"
+        tools.mkdir()
+        command = tools / "cmake"
+        command.write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, os, sys\n'
+            'with open(os.environ["AQUAREA_TEST_LOG"], "a") as log:\n'
+            '    log.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+        )
+        command.chmod(0o755)
+        self.environment['PATH'] = str(tools) + os.pathsep + self.environment['PATH']
+        broken_idf = self.fake_idf(self.root / "esp-idf")
+        (broken_idf / "export.sh").write_text('exit 99\n')
+        self.environment['IDF_PATH'] = str(broken_idf)
+        for arguments in [(), ('desktop',)]:
+            with self.subTest(arguments=arguments):
+                self.log.unlink(missing_ok=True)
+                result = self.invoke(*arguments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    [json.loads(line) for line in self.log.read_text().splitlines()],
+                    [
+                        ['-S', str(self.project / 'targets' / 'desktop'),
+                         '-B', str(self.project / 'build' / 'desktop')],
+                        ['--build', str(self.project / 'build' / 'desktop'), '--parallel'],
+                    ],
+                )
 
     def test_missing_installation_reports_how_to_activate_idf(self):
         result = self.invoke('p4')

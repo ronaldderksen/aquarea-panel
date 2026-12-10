@@ -1,4 +1,4 @@
-// Shared Waveshare LVGL demo: native/hosted Wi-Fi, with OTA on the P4 profile.
+// Shared thermostat interface: native/hosted Wi-Fi, with OTA on the P4 profile.
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -10,7 +10,7 @@
 #include "lvgl.h"
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
-#include "lv_demos.h"
+#include "panel_gui.h"
 #include "panel_wifi.h"
 #if CONFIG_AQUAREA_OTA_ENABLED
 #include "panel_ota.h"
@@ -30,9 +30,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(bsp_display_lock(0) ? ESP_OK : ESP_ERR_TIMEOUT);
 
-    // lv_demo_music();
-    lv_demo_benchmark();
-    // lv_demo_widgets();
+    panel_gui_start();
 
 #if CONFIG_AQUAREA_OTA_ENABLED
     ESP_ERROR_CHECK(lv_timer_create(gui_heartbeat, 1000, NULL) != NULL ? ESP_OK : ESP_ERR_NO_MEM);

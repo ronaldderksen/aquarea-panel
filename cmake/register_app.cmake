@@ -1,7 +1,7 @@
 # Shared application sources; each board supplies its own IDF project/BSP.
 get_filename_component(aquarea_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(aquarea_main "${aquarea_root}/main")
-set(aquarea_sources "${aquarea_main}/main.c" "${aquarea_main}/panel_wifi.c")
+set(aquarea_sources "${aquarea_main}/main.c" "${aquarea_main}/panel_wifi.c" "${aquarea_main}/panel_gui.c")
 set(aquarea_requires esp_wifi esp_netif esp_event esp_timer nvs_flash esp_system)
 set(aquarea_embedded "")
 

@@ -3,8 +3,8 @@
 Build your own firmware for a Waveshare touchscreen panel on **Linux or macOS**.
 You can build the firmware without connecting a board.
 
-This project is still in development. It currently runs a graphics demo with
-Wi-Fi and, on the P4, wireless firmware updates. Heat pump controls and HeishaMon
+This project is still in development. It currently shows a thermostat home screen for space heating (CV) and hot water
+(TANK), with Wi-Fi and, on the P4, wireless firmware updates. Heat pump controls and HeishaMon
 integration are not available yet.
 
 ## Choose your board
@@ -145,7 +145,7 @@ idf.py -C "targets/$profile" -B "$PWD/build/$profile" menuconfig
 Open **Aquarea Panel**, enter your **Wi-Fi SSID** and **Wi-Fi password**, then
 save and exit. Use a 2.4 GHz WPA2/WPA3 network.
 
-You can leave the SSID empty to build and run the graphics demo without Wi-Fi.
+You can leave the SSID empty to build and run the thermostat interface without Wi-Fi.
 Your Wi-Fi details are saved locally for the selected board and included in its
 firmware. Do not share a firmware file containing your personal credentials.
 
@@ -166,7 +166,7 @@ Your firmware is here:
 | S3 | `build/s3/aquarea_panel_s3.bin` |
 
 For later builds, you can also use `./build.sh p4` or `./build.sh s3` directly.
-Running `./build.sh` without an argument builds the P4.
+Running `./build.sh` without an argument builds the desktop version.
 
 In a new terminal, activate ESP-IDF again before using `idf.py` or `menuconfig`:
 
@@ -271,3 +271,46 @@ The copied P4 board support comes from the same P4 repository's
 
 See [LICENSE](LICENSE) for the Apache-2.0 license. Third-party components retain
 their own licenses. Project documentation and application text are in English.
+
+## Run the interface on your computer
+
+The desktop target runs the shared LVGL thermostat interface in a window. Use the mouse
+as a touchscreen. ESP-IDF and a connected board are not required. This is a GUI
+preview; it does not emulate ESP32 hardware, Wi-Fi, or OTA.
+
+Install CMake, Git, a C/C++ compiler, and SDL2 development files:
+
+- Ubuntu/Debian: `sudo apt install build-essential cmake git libsdl2-dev`
+- Rocky Linux 9 (with EPEL enabled): `sudo dnf install gcc gcc-c++ cmake git SDL2-devel`
+- macOS (with Apple's command-line tools installed): `brew install cmake sdl2`
+
+From the project directory:
+
+```bash
+./build.sh desktop
+./build/desktop/aquarea_panel_desktop --p4
+```
+
+You can also build with `./build.sh` (desktop is the default).
+
+Use `--s3` instead of `--p4` for a 480 × 480 window; the default is 720 × 720.
+Close the window to exit. Both sizes use LVGL 9.3.0, matching the P4; the S3
+firmware uses LVGL 9.5.0, so its appearance still needs checking on the board.
+
+The first configuration downloads a pinned LVGL version into `build/desktop/`.
+SDL2 must already be installed; the build never downloads SDL2.
+A graphical desktop session is required for an interactive window.
+
+For a three-second rendering check without a graphical session:
+
+```bash
+SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software \
+  ./build/desktop/aquarea_panel_desktop --p4 --smoke-test
+```
+
+This checks startup and rendering, not real touch input or board performance.
+Use `--screenshot output.bmp` to save a preview and exit.
+
+The home screen shows unknown values until HeishaMon is integrated. The settings
+button opens a placeholder panel; configuration and heat pump control are not yet
+available.

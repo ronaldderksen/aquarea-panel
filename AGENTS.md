@@ -50,14 +50,15 @@ context in future sessions; later user instructions take precedence.
 - **OTA is wanted and has been implemented without an OTA password**, at the
   user's explicit request. The initially added OTA password check and input field
   have been removed. Home network Wi-Fi credentials remain configurable.
-- `build.sh` uses the ESP-IDF installation selected by `IDF_PATH`, or an
+- For firmware profiles, `build.sh` uses the ESP-IDF installation selected by `IDF_PATH`, or an
   `esp-idf` directory next to this project when `IDF_PATH` is unset. It sources
   that installation's `export.sh` and runs `idf.py build`. Do not depend on the
   maintainer's home directory or personal checkout layout.
 - Keep README.md focused on users building firmware on Linux and macOS from a
   fresh checkout. Use plain English, explain setup and build steps, and keep
   internal architecture and development history in AGENTS.md.
-- `./build.sh` or `./build.sh p4` builds the P4 in `build/p4/`;
+- `./build.sh` or `./build.sh desktop` builds the desktop in `build/desktop/`
+  without activating ESP-IDF. `./build.sh p4` builds the P4 in `build/p4/`;
   `./build.sh s3` builds the S3 in `build/s3/`. The IDF projects live in
   `targets/p4/` and `targets/s3/`, each with its own sdkconfig, dependency lock,
   and managed components. The P4 BSP and generated board configuration live under
@@ -165,7 +166,7 @@ context in future sessions; later user instructions take precedence.
 
 - This is a standalone ESP-IDF project with P4 and S3 profiles for the Waveshare
   boards listed above. Use ESP-IDF v6.1.1; see README.md for build commands.
-- The current baseline is the LVGL benchmark demo with Wi-Fi, local HTTP OTA,
+- The current baseline is the shared thermostat home screen with Wi-Fi, local HTTP OTA,
   and rollback. Add functionality within the user's request. The first product
   version will provide current readings and controls through HeishaMon, without
   history, SD logging, or historical charts.
@@ -198,3 +199,45 @@ context in future sessions; later user instructions take precedence.
   paths, and startup confirmation. Check error paths with
   `python3 tests/test_ota_upload.py`.
 - Do not add plan or report files unless requested.
+
+## Desktop GUI target
+
+- `targets/desktop/` is a standalone CMake project, independent of ESP-IDF.
+  Build with `cmake -S targets/desktop -B build/desktop` and
+  `cmake --build build/desktop --parallel`.
+- Desktop and firmware call `main/panel_gui.c:panel_gui_start()` after their own
+  display initialization. Keep future GUI code platform independent here;
+  board initialization, Wi-Fi, and OTA remain outside it. Firmware calls this
+  function while holding the BSP display lock.
+- Desktop uses pinned upstream LVGL 9.3.0 and the SDL2 driver. SDL2 must be installed locally; never download SDL2 as part of this target.
+  FetchContent dependencies stay in the ignored desktop build directory, separate from IDF
+  managed components. Upstream licenses remain with those dependencies.
+- `--p4` (default) previews 720 × 720; `--s3` previews 480 × 480, with the same
+  desktop LVGL version. This is not a P4/S3 binary emulator and does not validate
+  hardware, ESP-Hosted, networking, OTA, or the S3's LVGL 9.5.0 behavior.
+- `--smoke-test` runs for three seconds and exits. Headless checks can use
+  `SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software`.
+
+## Thermostat home screen — December 10, 2026
+
+- Replaced the benchmark entry point with a code-drawn CV/TANK home screen in
+  `main/panel_gui.c`, shared by desktop, P4, and S3. Demo features and the LVGL
+  performance overlay are disabled in defaults; preserve upstream LVGL sources.
+- The 720 px design scales to the 480 px S3 display. Values remain unknown;
+  there is no HeishaMon integration, fabricated state, or active heat pump control.
+  CV currently labels flow temperature, not an assumed room temperature source.
+- The gear opens a settings placeholder with a working return button. It does
+  not persist settings yet. UI text remains English.
+- Existing local sdkconfig files retain old LVGL selections: disable all
+  `LV_BUILD_EXAMPLES`, `LV_BUILD_DEMOS`, all `LV_USE_DEMO_*` options and
+  `LV_USE_PERF_MONITOR`, and enable Montserrat 32/48
+  to match the updated defaults when retaining an existing configuration.
+- Desktop `--screenshot output.bmp` saves the rendered window and exits, including
+  with SDL's dummy video/software renderer for reviewing both screen sizes.
+
+## Build preference — December 10, 2026
+
+- Desktop builds may run automatically after relevant changes; they are quick.
+  Run firmware builds only when the user explicitly requests them. Do not
+  automatically build firmware after GUI edits. This overrides earlier
+  instructions to build affected firmware profiles after application changes.
