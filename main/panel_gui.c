@@ -558,5 +558,6 @@ void panel_gui_start(void)
     }
     refresh(NULL);
     refresh_timer = lv_timer_create(refresh, 1000, NULL);
+    lv_obj_remove_event_cb(screen, screen_deleted);
     lv_obj_add_event_cb(screen, screen_deleted, LV_EVENT_DELETE, NULL);
 }

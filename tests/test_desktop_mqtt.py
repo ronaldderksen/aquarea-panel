@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test the actual desktop broker using Paho MQTT (pip install paho-mqtt==2.1.0).
 
-Build desktop first. Port 1883 must be free. No firmware or real heat pump is used.
+Build desktop first. Port 1884 must be free. No firmware or real heat pump is used.
 Set AQUAREA_TEST_MQTT_EXTERNAL=1 to test just the simulator against an already
 running localhost broker, using unique test prefixes and leaving it running.
 """
@@ -43,7 +43,7 @@ class DesktopBrokerTest(unittest.TestCase):
         else:
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                probe.bind(("127.0.0.1", 1883))
+                probe.bind(("127.0.0.1", 1884))
 
     def cleanup(self):
         for client in self.clients:
@@ -89,7 +89,7 @@ class DesktopBrokerTest(unittest.TestCase):
         if will is not None:
             client.will_set(will, "Offline", qos=1, retain=True)
         self.clients.append(client)
-        client.connect("127.0.0.1", 1883, keepalive=10)
+        client.connect("127.0.0.1", 1884, keepalive=10)
         client.loop_start()
         self.assertTrue(connected.wait(3), "Anonymous MQTT connection failed")
         return client, subscribed, received
@@ -144,7 +144,7 @@ class DesktopBrokerTest(unittest.TestCase):
             occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             # BSD permits simultaneous specific-address and wildcard listeners
             # with SO_REUSEADDR. Reserve the same address as the application's listener.
-            occupied.bind(("0.0.0.0", 1883))
+            occupied.bind(("0.0.0.0", 1884))
             occupied.listen(1)
             result = subprocess.run(
                 [str(BINARY), "--smoke-test"], cwd=ROOT,
@@ -163,7 +163,7 @@ class DesktopBrokerTest(unittest.TestCase):
                 received = self.subscribe(prefix + "/#")
                 result = subprocess.run(
                     [sys.executable, str(ROOT / "scripts/heishamon_simulator.py"),
-                     "127.0.0.1", "--mode", mode, "--prefix", prefix,
+                     "127.0.0.1", "--port", "1884", "--mode", mode, "--prefix", prefix,
                      "--count", "2", "--interval", "0.02"],
                     capture_output=True, text=True, timeout=6,
                 )
@@ -198,7 +198,7 @@ class DesktopBrokerTest(unittest.TestCase):
         received = self.subscribe(self.prefix + "/#")
         process = subprocess.Popen(
             [sys.executable, str(ROOT / "scripts/heishamon_simulator.py"),
-             "127.0.0.1", "--prefix", self.prefix],
+             "127.0.0.1", "--port", "1884", "--prefix", self.prefix],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         try:
@@ -230,7 +230,7 @@ class DesktopBrokerTest(unittest.TestCase):
         # A new listener must be able to bind immediately after shutdown.
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            probe.bind(("127.0.0.1", 1883))
+            probe.bind(("127.0.0.1", 1884))
 
 
 if __name__ == "__main__":

@@ -260,6 +260,21 @@ static void test_http_recovery(void)
     assert(!panel_heishamon_http_apply(batch, 3, ticket, 111));
 }
 
+static void test_http_missing_availability_race(void)
+{
+    reset();
+    bool wanted[PANEL_HM_PARAMETER_COUNT];
+    uint64_t ticket = panel_heishamon_http_plan(100, true, wanted);
+    receive("LWT", "Online", 101);
+    // A 404 from an older availability generation must not suppress a new read.
+    panel_heishamon_http_missing(PANEL_HM_ZONE_SENSOR, ticket, 102);
+    ticket = panel_heishamon_http_plan(103, false, wanted);
+    assert(wanted[PANEL_HM_ZONE_SENSOR]);
+    panel_heishamon_http_missing(PANEL_HM_ZONE_SENSOR, ticket, 104);
+    panel_heishamon_http_plan(105, false, wanted);
+    assert(!wanted[PANEL_HM_ZONE_SENSOR]);
+}
+
 static void test_http_power_cycle_race(void)
 {
     reset(); powers(100);
@@ -335,7 +350,7 @@ static void test_concurrent(void)
 int main(void)
 {
     test_validation(); test_freshness(); test_cop(); test_counters_and_sensors(); test_real_power_profile();
-    test_http_recovery(); test_http_power_cycle_race(); test_independent_connections(); test_concurrent();
+    test_http_recovery(); test_http_missing_availability_race(); test_http_power_cycle_race(); test_independent_connections(); test_concurrent();
     puts("HeishaMon parsing, expiry, COP, HTTP recovery, and concurrent access passed.");
     return 0;
 }

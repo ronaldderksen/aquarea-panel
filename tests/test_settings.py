@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sys
 import subprocess
 import tempfile
 import threading
@@ -335,6 +336,23 @@ class SettingsTest(unittest.TestCase):
         state = self.command(probe, "save other.local")
         self.assertFalse(state["ok"])
         self.assertEqual(state["host"], "heishamon.local")
+
+    @unittest.skipIf(sys.platform == "darwin", "XDG configuration is Linux-specific")
+    def test_xdg_configuration_without_home(self):
+        directory = Path(self.directory.name) / "xdg"
+        environment = dict(os.environ, XDG_CONFIG_HOME=str(directory))
+        environment.pop("HOME", None)
+        environment.pop("AQUAREA_SETTINGS_FILE", None)
+        result = subprocess.run([str(self.binary)], input="save heishamon.local\nquit\n",
+                                capture_output=True, text=True, env=environment, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["ok"])
+        saved = directory / "aquarea-panel/settings.conf"
+        self.assertIn("heishamon=heishamon.local", saved.read_text())
+        result = subprocess.run([str(self.binary)], input="status\nquit\n",
+                                capture_output=True, text=True, env=environment, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["host"], "heishamon.local")
 
     def test_corrupted_configuration_is_not_accepted_as_a_host_prefix(self):
         self.path.parent.mkdir(parents=True)

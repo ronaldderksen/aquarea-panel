@@ -64,13 +64,16 @@ static bool settings_path(char *path, size_t capacity)
     if (override && *override) count = snprintf(path, capacity, "%s", override);
     else {
         const char *home = getenv("HOME");
-        if (!home || !*home) return false;
 #ifdef __APPLE__
+        if (!home || !*home) return false;
         count = snprintf(path, capacity, "%s/Library/Application Support/Aquarea Panel/settings.conf", home);
 #else
         const char *xdg = getenv("XDG_CONFIG_HOME");
         if (xdg && *xdg == '/') count = snprintf(path, capacity, "%s/aquarea-panel/settings.conf", xdg);
-        else count = snprintf(path, capacity, "%s/.config/aquarea-panel/settings.conf", home);
+        else {
+            if (!home || !*home) return false;
+            count = snprintf(path, capacity, "%s/.config/aquarea-panel/settings.conf", home);
+        }
 #endif
     }
     return count > 0 && (size_t)count < capacity;

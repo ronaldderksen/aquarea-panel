@@ -87,41 +87,6 @@
   HTTP recovery, Offline races and power-cycle changes.
   `tests/test_heishamon_gui.py` covers editing/saving/reopening in both sizes.
 
-## Desktop MQTT forwarding — December 10, 2026
-
-- Desktop forwarding is opt-in via `--forward IP`, with optional
-  `--forward-port PORT` (default 1883). Without the option no forwarding worker
-  or outgoing connection is started. Firmware behavior is unchanged.
-- Copy incoming PUBLISH messages before prefix filtering, preserving topic,
-  binary payload, QoS and retain. No remote subscriptions or command processing.
-  The existing public callback omits broker-generated Last Wills.
-- Use the pinned upstream Mosquitto client in a private shared library with
-  hidden symbols: client and broker have overlapping internal symbol names and
-  incompatible structures. Keep downloaded sources pristine.
-- Retry failed/rejected connections with 1–30 s backoff. The user's latest
-  decision removes the previous latest-value cache and reconnect snapshot:
-  forwarding must only send new incoming publications after connection succeeds.
-  Skip disconnected publications; never store them for later. No prefix-specific
-  forwarding cache, sensor expiry handling, retained replay or persistence.
-- Discard pending sends on detected failure or shutdown, and recreate the outgoing
-  MQTT client before retrying so it cannot retransmit an earlier connection's
-  inflight messages. A connected worker handoff queue remains bounded to 1024
-  messages / 4 MiB; overload drops new forwards. Numeric IPs avoid blocking DNS;
-  bound connect/CONNACK waits to 10 s and publication-ack waits to 30 s. GUI and
-  local broker must remain responsive, including shutdown while unreachable.
-- Native tests explicitly cover absent and restarted destinations with retained
-  main/LWT, extra binary sensor data, commands and stats received while offline:
-  no values may appear after reconnect until a new incoming publication arrives.
-- Reject forwarding to the application's own port 1883 listener through local
-  interface/loopback addresses. External bridges must not route messages back.
-- The native broker poll adapters map `sigprocmask` to `pthread_sigmask` so
-  their worker only masks its own signals; macOS process-wide masking otherwise
-  prevents reliable GUI shutdown. The client waits for nonblocking TCP readiness
-  before running the MQTT loop, including on macOS.
-- Verify with `python3 tests/test_mqtt_forward.py` after building desktop and
-  installing `scripts/requirements.txt` in a test environment. These are native
-  network tests, not firmware builds or physical-board validation.
-
 ## Project language
 
 - Use English throughout the project, as requested by the user: documentation
@@ -400,7 +365,7 @@ context in future sessions; later user instructions take precedence.
   Desktop's `panel_mqtt_desktop.c` runs the same broker in a pthread and joins it
   on normal exit, window close, SIGINT, or SIGTERM. No independent MQTT daemon
   or external broker is required. Failure to bind logs an error without closing
-  the GUI. Only one instance can own port 1883 on the same host.
+  the GUI. Only one instance can own desktop port 1884 on the same host.
 - Desktop fetches the published `espressif/mosquitto` 2.0.20~9 archive with a
   pinned SHA-256. Its native CMake adapter reuses the upstream source list,
   excludes IDF's libc overrides, and substitutes a POSIX monotonic clock and
@@ -410,7 +375,7 @@ context in future sessions; later user instructions take precedence.
   and licenses in fetched/managed components are not edited.
 - Test real desktop routing/lifecycle with `python3 tests/test_desktop_mqtt.py`
   after building desktop and installing `paho-mqtt==2.1.0` in a test environment.
-  Tests require a free local port 1883 and use SDL dummy video. They cover both
+  Tests require a free local port 1884 and use SDL dummy video. They cover both
   display sizes, QoS 0/1, wildcard subscriptions, binary and retained payloads,
   Last Will, shutdown with live clients, occupied-port failure, and screenshot
   shutdown. These checks do not replace physical board validation.
@@ -429,7 +394,7 @@ context in future sessions; later user instructions take precedence.
   are pinned in `scripts/requirements.txt`. Keep `.venv/` out of Git.
 - Desktop MQTT integration tests also execute all three simulator modes, check
   retained readings/status and verify Last Will after killing the simulator.
-- If the user already has desktop listening on port 1883, use
+- If the user already has desktop listening on port 1884, use
   `AQUAREA_TEST_MQTT_EXTERNAL=1` for the desktop test script. It runs only the
   simulator tests on unique prefixes and does not stop or restart that broker.
 
@@ -648,3 +613,27 @@ Confirmed in two full-data publications:
   actual control configuration. Do not implement room-temperature controls from
   the existing capture alone. Offset -5 is already the lower agreed curve-shift
   limit; it is a reported setting, not a request to change it.
+
+## Desktop MQTT listener — December 11, 2026
+
+- Desktop listens on port 1884 by default; firmware keeps port 1883.
+- Desktop MQTT tests use port 1884, including external-broker mode.
+
+## MQTT forwarding removed — December 11, 2026
+
+- At the user's request, desktop MQTT forwarding has been removed completely, including its command-line options, outgoing client library and dedicated tests.
+- Preserve the local MQTT broker; desktop listens on 1884 and firmware on 1883.
+
+## Review fixes — December 11, 2026
+
+- Firmware NVS address loading validates the returned length, final terminator,
+  embedded NULs and line breaks before normalization. Run
+  `python3 tests/test_settings_esp.py` for host stub coverage of the actual adapter;
+  this does not build firmware or validate NVS on a board.
+- Unsupported HTTP responses obey the same availability-generation guard as
+  successful readings, so an old 404 cannot suppress reads after a newer Online.
+- Reinitializing the GUI replaces its screen-deletion callback instead of
+  accumulating callbacks. The unused legacy P4 `component.mk` was removed;
+  both profiles use the shared CMake application registration.
+- Linux honors an absolute `XDG_CONFIG_HOME` even when `HOME` is unset; only
+  the fallback path requires `HOME`. Settings tests cover save and reload here.

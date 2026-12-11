@@ -9,15 +9,22 @@
 
 bool panel_settings_storage_load(char *host, size_t capacity)
 {
+    if (!host || !capacity) return false;
     host[0] = 0;
     if (nvs_flash_init() != ESP_OK) return false; // Never erase existing NVS.
     nvs_handle_t handle;
     esp_err_t result = nvs_open("panel_settings", NVS_READONLY, &handle);
     if (result == ESP_ERR_NVS_NOT_FOUND) return true;
     if (result != ESP_OK) return false;
-    result = nvs_get_str(handle, "heishamon", host, &capacity);
+    size_t length = capacity;
+    result = nvs_get_str(handle, "heishamon", host, &length);
     nvs_close(handle);
-    return result == ESP_OK || result == ESP_ERR_NVS_NOT_FOUND;
+    if (result == ESP_ERR_NVS_NOT_FOUND) return true;
+    bool valid = result == ESP_OK && length > 0 && length <= capacity &&
+                 host[length - 1] == 0 && !memchr(host, 0, length - 1) &&
+                 !memchr(host, '\r', length - 1) && !memchr(host, '\n', length - 1);
+    if (!valid) host[0] = 0;
+    return valid;
 }
 
 bool panel_settings_storage_save(const char *host)

@@ -6,9 +6,6 @@
 #include "panel_time.h"
 #include "mosq_broker.h"
 #include <stdio.h>
-#ifdef PANEL_DESKTOP_FORWARD
-#include "panel_mqtt_forward.h"
-#endif
 #ifdef ESP_PLATFORM
 #include "esp_log.h"
 #define MQTT_LOG(...) ESP_LOGI("panel_mqtt", __VA_ARGS__)
@@ -57,9 +54,6 @@ static int client_connected(const char *client, const char *username, const char
 
 static void received_message(char *client, char *topic, char *data, int length, int qos, int retain)
 {
-#ifdef PANEL_DESKTOP_FORWARD
-    panel_mqtt_forward_receive(topic, data, length, qos, retain);
-#endif
     char escaped_payload[4 * PAYLOAD_LOG_LIMIT + 1];
     char escaped_topic[4 * TOPIC_LOG_LIMIT + 1];
     char escaped_client[4 * CLIENT_LOG_LIMIT + 1];

@@ -1,7 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "panel_mqtt_desktop.h"
 #include "panel_mqtt_broker.h"
-#include "panel_mqtt_forward.h"
 
 #include <pthread.h>
 #include <signal.h>
@@ -46,7 +45,6 @@ int panel_mqtt_desktop_start(void)
 void panel_mqtt_desktop_stop(void)
 {
     if (!started) {
-        panel_mqtt_forward_stop();
         return;
     }
     atomic_store(&stopping, true);
@@ -59,5 +57,4 @@ void panel_mqtt_desktop_stop(void)
     }
     pthread_join(worker, NULL);
     started = false;
-    panel_mqtt_forward_stop();
 }

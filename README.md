@@ -232,16 +232,18 @@ not add historical logging, energy integration, or a database.
 ## Connect HeishaMon to the panel
 
 All targets include the same Espressif Mosquitto MQTT broker. It listens on TCP
-port **1883**, without a username, password, or TLS. No external broker is required.
+port **1883** on firmware and **1884** on desktop, without a username, password,
+or TLS. No external broker is required.
 On P4 and S3 it starts once Wi-Fi has an IP address. On desktop it starts with the
 application and uses your computer's existing network connection.
 
 In HeishaMon's MQTT settings, enter the panel's IP address as the server, use
-port `1883`, and leave the username and password empty. Other MQTT clients can
+port `1883` for firmware or `1884` for desktop, and leave the username and
+password empty. Other MQTT clients can
 connect to the same address. A DHCP reservation on your router keeps the panel's
 address stable. On desktop, use the computer's LAN IP address instead of the
 panel's address; local MQTT clients can use `127.0.0.1`. Allow incoming TCP port
-1883 in the computer's firewall if HeishaMon connects over the LAN.
+1884 in the computer's firewall if HeishaMon connects over the LAN.
 
 The device logs show `Starting MQTT broker` followed by Mosquitto's
 `mosquitto version ... running` when the listener has started. You can check
@@ -325,8 +327,11 @@ temperature requests are never presented as a curve correction.
 The listener stays active across Wi-Fi reconnects. If broker startup fails, the
 interface stays available and the log reports the failure; restart the panel to
 retry. On desktop, closing the window or pressing Ctrl+C stops the broker and
-releases its port. If port 1883 is already in use, the application logs the error
+releases its port. If port 1884 is already in use, the application logs the error
 and keeps the interface open. Authentication is intentionally disabled for now.
+
+The desktop listener uses port **1884**; firmware uses **1883**. When sending
+simulated data to the desktop app, pass `--port 1884`.
 
 ## Send simulated HeishaMon data
 
@@ -342,11 +347,12 @@ python -m pip install -r scripts/requirements.txt
 Publish a CV heating simulation to the local desktop broker:
 
 ```bash
-python scripts/heishamon_simulator.py 127.0.0.1
+python scripts/heishamon_simulator.py 127.0.0.1 --port 1884
 ```
 
 Replace `127.0.0.1` with a panel or another MQTT server's address as needed. The
-script uses plain TCP port 1883, without authentication, and publishes every five
+script defaults to plain TCP port 1883 for firmware; use `--port 1884` for
+the desktop app. It uses no authentication and publishes every five
 seconds until Ctrl+C. Temperatures, water flow, and compressor frequency vary
 slowly. Sensor values are retained; availability uses `LWT` with `Online` and
 `Offline`, including a Last Will for an interrupted connection.
@@ -357,7 +363,7 @@ Other examples:
 python scripts/heishamon_simulator.py 192.168.1.50 --mode dhw
 python scripts/heishamon_simulator.py --mode standby --once
 python scripts/heishamon_simulator.py --interval 2 --count 10
-python scripts/heishamon_simulator.py --prefix test_heat_pump --port 1883
+python scripts/heishamon_simulator.py --prefix test_heat_pump --port 1884
 python scripts/heishamon_simulator.py --dry-run
 ```
 
@@ -457,7 +463,7 @@ their own licenses. Project documentation and application text are in English.
 ## Run the interface on your computer
 
 The desktop target runs the shared LVGL thermostat interface in a window. Use the mouse
-as a touchscreen. It also runs the same MQTT broker on port 1883. ESP-IDF and a
+as a touchscreen. It also runs the same MQTT broker on port 1884. ESP-IDF and a
 connected board are not required. The computer supplies networking; this target
 does not emulate ESP32 hardware or provide firmware OTA updates.
 
@@ -482,46 +488,6 @@ You can also build with `./build.sh` (desktop is the default).
 Use `--s3` instead of `--p4` for a 480 × 480 window; the default is 720 × 720.
 Close the window to exit. Both sizes use LVGL 9.3.0, matching the P4; the S3
 firmware uses LVGL 9.5.0, so its appearance still needs checking on the board.
-
-### Optional MQTT forwarding on desktop
-
-Forwarding is **off by default**. Enable it explicitly when starting the app:
-
-```bash
-./build/desktop/aquarea_panel_desktop --p4 --forward 192.168.8.10
-```
-
-The destination must be another MQTT broker's numeric IP address. Its default
-port is 1883; add `--forward-port 1884` to use a different port. Forwarding uses
-plain TCP without authentication. It works with either display size and does not
-change the local broker address or the HeishaMon topic prefix.
-
-Every incoming client PUBLISH is copied to the destination with its original
-topic, binary payload, QoS and retain flag, including topics outside the HeishaMon
-prefix. There is no subscription to the destination and no forwarding back into
-the panel. Do not configure another bridge to send these messages back to the
-panel; that would create a loop. The app rejects its own local listener as a
-destination. Broker-generated Last Wills are outside the incoming-publication
-callback and are not forwarded.
-
-The app automatically retries failed or rejected connections with a 1–30 second
-backoff. The GUI and local MQTT broker keep running independently. Forwarding
-**does not cache or replay old values**: publications received while disconnected
-are skipped. On first connection and every reconnection, only new incoming
-publications are forwarded, including HeishaMon sensors, status and retained
-publications. There is no snapshot burst, retained-state replay or outage buffer.
-
-Pending sends and the outgoing MQTT client are discarded on detected failure,
-so neither the handoff queue nor client-library retransmissions carry messages
-across connections. A bounded in-memory handoff queue (1024 messages, 4 MiB
-including metadata) separates the local broker from network writes only while
-connected; overload drops new forwards and logs the count. Closing the app also
-discards pending sends. No forwarding database, files or history are stored.
-
-QoS 0 has no destination acknowledgement; an interrupted send can be lost. Even
-with QoS 1/2, a disconnect can make delivery uncertain because pending sends are
-discarded. This option is intended for live forwarding rather than guaranteed
-delivery across outages. Connection, retry and drop messages appear in the terminal.
 
 The first configuration downloads pinned LVGL and Espressif Mosquitto sources
 into `build/desktop/`. No separate Mosquitto service needs to be installed.
@@ -592,5 +558,5 @@ values remain in RAM only. Desktop stores the address in:
 
 Use `AQUAREA_SETTINGS_FILE=/path/to/settings.conf` to select an isolated desktop
 configuration, for example during testing. The desktop saves by atomically
-replacing a private configuration file. MQTT/forwarding command-line options are
+replacing a private configuration file. MQTT command-line options are
 not persisted by this settings screen.

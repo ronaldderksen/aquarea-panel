@@ -283,7 +283,8 @@ bool panel_heishamon_http_apply(const panel_hm_http_update_t *updates, size_t co
 void panel_heishamon_http_missing(unsigned parameter, uint64_t ticket, uint64_t now_ms)
 {
     pthread_mutex_lock(&mutex);
-    if (parameter < PANEL_HM_PARAMETER_COUNT && model.tracking[parameter].revision <= ticket) {
+    if (parameter < PANEL_HM_PARAMETER_COUNT && model.availability_revision <= ticket &&
+        model.tracking[parameter].revision <= ticket) {
         model.tracking[parameter].http_attempted = true;
         model.tracking[parameter].http_attempt_ms = now_ms;
     }
