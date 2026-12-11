@@ -720,3 +720,125 @@ Confirmed in two full-data publications:
   discovery follows incoming publications and does not query another broker.
 - Local target storage accepts integer tenths; +/- still changes by 0.5 °C.
   Host model, callback, settings persistence and both-size GUI tests cover it.
+
+## Immediate CV target adjustments — December 11, 2026
+
+- The expanded CV view applies and persists each +/- adjustment immediately,
+  updating both views. Save and the CV leave-confirmation dialog are removed;
+  Back closes directly. Storage failures show an error and retain the active value.
+- Incoming values on the selected room-target listen topic continue to update
+  the expanded view, including after a local adjustment. Each click uses the
+  latest received target. The target remains a local preference; no outgoing
+  MQTT or heat-pump command was added. Settings keeps its existing Save workflow.
+- Expanded CV uses the compact CV's room-temperature subtitle, reading, unit,
+  operating status and target, with matching ring styling, range, value and
+  unknown-state visibility. It does not introduce additional measurements.
+
+## CV controls and matching left card — December 11, 2026
+
+- Expanded CV reuses the dashboard thermostat card constructor on the left,
+  including its icon, typography, ring, status and target footer. All controls
+  appear in a scrollable column on the right, with immediate actions and no Save.
+- Use Panasonic names: Comfort / Efficiency (Heating_Control TOP139), Powerful
+  (TOP17: Off or 30/60/90 minutes), Quiet (TOP18: Off or levels 1/2/3). Do not
+  invent Eco temperature presets. These are separate settings, not exclusive modes.
+- Space heating On/Off switches Heat+DHW (4) and DHW-only (3), preserving tank
+  operation. Disable it in other operating modes instead of changing cooling,
+  auto, zones or the whole heat pump implicitly. Curve shift uses -5..+5 K only
+  with confirmed water sensor and weather compensation. The room target retains
+  its existing local-preference meaning; it does not regulate the heat pump.
+- The user now explicitly requests pump controls, superseding the read-only
+  restriction for these actions. Use the documented HeishaMon HTTP command API
+  from the existing background worker, keeping network operations off the GUI.
+  Commands use the saved HeishaMon address and are not MQTT publications.
+- Permit one explicit request at a time, require fresh MQTT connectivity and
+  valid supported feedback, bound command values, and never retry or persist
+  commands. New host/availability generations cancel pending requests. Sending
+  or HTTP 200 is not confirmation: require newer matching MQTT feedback for the
+  affected parameter, with a 15-second confirmation deadline. Cached HTTP JSON
+  cannot confirm a write. No command runs on startup/reconnect/reload.
+- The canonical model includes these three additional readings in the normal
+  bulk/missing/stale HTTP refresh. Command HTTP responses do not mark the HTTP
+  reading connection as healthy. Host tests use a local fake HeishaMon only;
+  hardware command acceptance and firmware builds have not been validated.
+
+
+## Fixed CV control layout — December 11, 2026
+
+- The latest layout request supersedes matching the dashboard widget and the
+  scrollable right column. Expanded CV uses a fixed square layout: room readout
+  and target/heating controls above, Powerful and Quiet below, then curve shift.
+  Every control stays visible at 720 and 480 px; no CV container scrolls.
+- Remove the duplicate page-level CV heading. Keep CV only inside the temperature
+  card and use a muted Back text action. Preserve live data and command behavior.
+- GUI tests check all clickable objects fit both the screen and their parent
+  without scrolling, plus the shared live values. The HTTP test waits for a
+  completed successful refresh before stopping its worker, rather than cancelling
+  the refresh immediately after the sensor value has been committed.
+
+
+## Target buttons beneath CV arcs — December 11, 2026
+
+- Both dashboard CV and expanded CV place room-target minus/plus buttons below
+  the arc ends. Expanded CV no longer repeats those buttons in the right column.
+  Keep all zoom controls visible without scrolling at both display sizes.
+- Both pairs use the same immediate local-target adjustment and latest live
+  target. Dashboard button taps do not open zoom. Storage failures retain the
+  active value and show an error; no heat-pump command semantics have changed.
+
+
+## Local MQTT commands — December 11, 2026
+
+- The latest user instruction supersedes HTTP commands. Remove every HTTP
+  command path; preserve the existing JSON startup/Reload/missing/stale reads.
+  Controls do not require a saved HTTP address or a running settings worker.
+- `panel_control.c` owns the bounded current request, validation and confirmation.
+  GUI requests are processed from the local broker thread through the pinned
+  Mosquitto public publish API. Publish once to the configured prefix's
+  `commands/Set...` topic, QoS 0, non-retained, without retries or persistence.
+  Require newer matching MQTT feedback, with the existing 15-second deadline
+  and availability-generation guard. Broker exit cancels the request.
+- `panel_mqtt_tick.c` replaces the port's empty plugin tick hook through GNU
+  wrapping on IDF and per-source symbol renames on desktop. Compile the pinned
+  upstream `plugin_public.c` unchanged; rename its duplicate username accessor
+  to preserve the port's existing definition. All broker API calls stay on the
+  broker thread. Do not edit managed or downloaded dependency sources.
+- The panel has no proxy/remote-broker awareness. An external bridge may route
+  its locally published commands to HeishaMon; standalone direct connections
+  use exactly the same application code. The local room target remains a local
+  preference, with no pump command or temperature control loop added.
+- Test real local command routing, prefixes, validation, fresh confirmation,
+  timeout/no retries, Offline races, non-retention and MQTT 5 No Local with
+  `python3 tests/test_panel_control.py` after building desktop and installing
+  the pinned Paho test dependency. It uses an isolated port, fake pump feedback,
+  and no HTTP adapter, proxy or real heat pump. Firmware builds remain opt-in.
+
+
+## MQTT request cancellation fix — December 11, 2026
+
+- Command requests use a separate MQTT generation, changed only by model/prefix
+  configuration, explicit Offline or broker loss. Repeated LWT Online and HTTP
+  host/reset operations must not cancel an otherwise valid MQTT request.
+- Keep the existing availability revision for HTTP response race protection;
+  its semantics remain unchanged. No extra parameter values are cached.
+- Cancellation messages distinguish MQTT session changes, unavailable MQTT
+  feedback and unavailable/changed control settings. Timeout still means no
+  fresh confirmation; commands are never resent automatically.
+- The real local broker control test reproduces repeated Online and HTTP reset
+  during pending requests, then confirms them with new MQTT feedback. Explicit
+  Offline/Online races must still cancel. No live pump commands are used.
+
+
+## MQTT code review — December 11, 2026
+
+- A request for an already active, fresh supported setting is now a no-op:
+  report "Already set; no command sent" instead of publishing and waiting for
+  an on-change reading that may never arrive. All real changes still require
+  fresh matching feedback. Tests verify no MQTT publication for active settings.
+- Outgoing command diagnostics now use the same bounded escaping as incoming
+  publications. The panel has no receive-to-publish relay or automatic command
+  retry; simulator output is sensor/status only, not a command echo.
+- The separate homey-graphs proxy review found/rejected duplicate target routes,
+  and documented remaining retained-command replay and MQTT 3 fallback risks.
+  The normal distinct MQTT 5 topology passed routing tests, including both
+  destinations together. Do not infer this validates arbitrary proxy topology.

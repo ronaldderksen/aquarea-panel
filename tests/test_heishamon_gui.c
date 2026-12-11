@@ -10,6 +10,14 @@
 #include "panel_time.h"
 #include "panel_settings.h"
 
+/* GUI tests do not run a broker or send pump commands. */
+bool panel_mqtt_broker_publish_command(const char *topic, const char *payload)
+{
+    (void)topic; (void)payload;
+    assert(!"GUI test must not publish pump commands");
+    return false;
+}
+
 static lv_obj_t *find_text(lv_obj_t *root, const char *text)
 {
     if(lv_obj_check_type(root, &lv_label_class) && !strcmp(lv_label_get_text(root), text)) return root;
@@ -28,6 +36,27 @@ static lv_obj_t *find_type(lv_obj_t *root, const lv_obj_class_t *type)
     }
     return NULL;
 }
+static void assert_visible_controls(lv_obj_t *root, const lv_area_t *screen)
+{
+    if (lv_obj_get_child_count(root))
+        assert(!lv_obj_has_flag(root, LV_OBJ_FLAG_SCROLLABLE));
+    if (lv_obj_has_flag(root, LV_OBJ_FLAG_CLICKABLE)) {
+        lv_area_t bounds;
+        lv_obj_get_coords(root, &bounds);
+        assert(bounds.x1 >= screen->x1 && bounds.y1 >= screen->y1);
+        assert(bounds.x2 <= screen->x2 && bounds.y2 <= screen->y2);
+        lv_obj_t *parent = lv_obj_get_parent(root);
+        if (parent) {
+            lv_area_t container;
+            lv_obj_get_coords(parent, &container);
+            assert(bounds.x1 >= container.x1 && bounds.y1 >= container.y1);
+            assert(bounds.x2 <= container.x2 && bounds.y2 <= container.y2);
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(root); ++i)
+        assert_visible_controls(lv_obj_get_child(root, i), screen);
+}
+
 static void click_text(lv_obj_t *screen, const char *text)
 {
     lv_obj_t *found = find_text(screen, text);
@@ -118,7 +147,7 @@ int main(int argc, char **argv)
         panel_hm_snapshot_t settings;
         for (int attempt = 0; attempt < 100; ++attempt) {
             panel_heishamon_snapshot(panel_now_ms(), &settings);
-            if (settings.fields[PANEL_HM_ZONE_SENSOR].known) break;
+            if (settings.fields[PANEL_HM_ZONE_SENSOR].known && settings.http_status == PANEL_HM_LIVE) break;
             SDL_Delay(20);
         }
         assert(settings.fields[PANEL_HM_ZONE_SENSOR].known && settings.fields[PANEL_HM_ZONE_SENSOR].value == 0);
@@ -224,19 +253,48 @@ int main(int argc, char **argv)
     lv_obj_t *back = lv_obj_get_parent(find_text(screen, "Back to home"));
     lv_obj_send_event(back, LV_EVENT_CLICKED, NULL);
     assert(!find_text(screen, "Settings")); // Saved settings leave without a question.
+    click_text(screen, "+");
+    panel_settings_snapshot(&settings);
+    assert(settings.room_target_set && settings.room_target_tenths == 205);
+    assert(find_text(screen, "20.5 °C") && !find_text(screen, "Back"));
+    click_text(screen, "-");
+    assert(find_text(screen, "20.0 °C") && !find_text(screen, "Back"));
     click_text(screen, "CV");
     lv_obj_t *expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
     assert(find_text(expanded, "Room target") && find_text(expanded, "19.6"));
     assert(!find_text(expanded, "TANK"));
+    assert(find_text(expanded, "Room temperature"));
+    lv_obj_t *small_cv = lv_obj_get_parent(find_text(screen, "CV"));
+    lv_obj_t *small_arc = find_type(small_cv, &lv_arc_class);
+    lv_obj_t *large_arc = find_type(expanded, &lv_arc_class);
+    assert(small_arc && large_arc);
+    assert(find_text(expanded, "Comfort") && find_text(expanded, "Efficiency"));
+    assert(find_text(expanded, "Powerful") && find_text(expanded, "Quiet"));
+    assert(find_text(expanded, "Curve shift") && find_text(expanded, "Space heating"));
+    lv_obj_update_layout(expanded);
+    lv_area_t expanded_bounds;
+    lv_obj_get_coords(expanded, &expanded_bounds);
+    assert_visible_controls(expanded, &expanded_bounds);
+    lv_obj_t *adjust = lv_obj_get_parent(find_text(expanded, "+"));
+    assert(lv_obj_get_parent(adjust) == lv_obj_get_parent(large_arc));
+    lv_area_t arc_bounds, adjust_bounds;
+    lv_obj_get_coords(large_arc, &arc_bounds);
+    lv_obj_get_coords(adjust, &adjust_bounds);
+    assert(adjust_bounds.y1 > arc_bounds.y1 + lv_obj_get_height(large_arc) * 85 / 100);
+
+    assert(lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "Comfort")), LV_STATE_DISABLED));
+    assert(lv_arc_get_value(small_arc) == lv_arc_get_value(large_arc));
+    assert(lv_arc_get_min_value(small_arc) == lv_arc_get_min_value(large_arc));
+    assert(lv_arc_get_max_value(small_arc) == lv_arc_get_max_value(large_arc));
     assert(!find_text(expanded, "Water target") && !find_text(expanded, "35.5"));
     click_text(expanded, "+");
     assert(find_text(expanded, "20.5 °C"));
-    click_text(expanded, "Back");
-    assert(find_text(expanded, "Unsaved changes"));
-    click_text(expanded, "Keep editing");
-    click_text(expanded, "Save");
+    assert(!find_text(expanded, "Save") && !find_text(expanded, "Unsaved changes"));
     panel_settings_snapshot(&settings);
     assert(settings.room_target_set && settings.room_target_tenths == 205);
+    click_text(expanded, "Back");
+    assert(!find_text(screen, "Back") && !find_text(screen, "Unsaved changes"));
+    assert(find_text(screen, "20.5 °C"));
     assert(!find_text(screen, "Save"));
     click_text(screen, "CV");
     expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
@@ -248,16 +306,14 @@ int main(int argc, char **argv)
     }
     click_text(expanded, "+");
     click_text(expanded, "Back");
-    click_text(expanded, "Discard changes");
     click_text(screen, "CV");
     expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
-    assert(find_text(expanded, "20.5 °C"));
+    assert(find_text(expanded, "21.0 °C"));
     click_text(expanded, "-");
     click_text(expanded, "Back");
-    click_text(expanded, "Save and leave");
     panel_settings_init();
     panel_settings_snapshot(&settings);
-    assert(settings.room_target_set && settings.room_target_tenths == 200);
+    assert(settings.room_target_set && settings.room_target_tenths == 205);
 
     if (settings_screenshot && *settings_screenshot) {
         char home_path[512];
@@ -376,9 +432,9 @@ int main(int argc, char **argv)
     click_text(expanded, "+");
     assert(panel_heishamon_receive(listen, "23.5", 4, panel_now_ms()));
     refresh();
-    assert(find_text(expanded, "23.0 °C"));
-    assert(find_text(expanded, "Target changed on MQTT; your edit is unsaved"));
-    click_text(expanded, "Save");
+    assert(find_text(expanded, "23.5 °C"));
+    assert(!find_text(expanded, "Unsaved changes"));
+    click_text(expanded, "Back");
     assert(panel_heishamon_receive(listen, "24", 2, panel_now_ms()));
     refresh();
     assert(find_text(screen, "24.0 °C"));

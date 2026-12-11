@@ -5,6 +5,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 /* One fixed-size model, protected across the MQTT worker and the LVGL thread. */
@@ -26,7 +27,7 @@ static struct {
         enum { SOURCE_NONE, SOURCE_MQTT, SOURCE_HTTP } source;
         bool http_attempted;
     } tracking[PANEL_HM_PARAMETER_COUNT];
-    uint64_t availability_revision;
+    uint64_t availability_revision, mqtt_generation;
 } model;
 
 static const panel_hm_definition_t definitions[PANEL_HM_PARAMETER_COUNT] = {
@@ -60,6 +61,9 @@ static const panel_hm_definition_t definitions[PANEL_HM_PARAMETER_COUNT] = {
     [PANEL_HM_HEATING_MODE] = {"main/Heating_Mode", "TOP76", 0, 1, true},
     [PANEL_HM_ZONE_REQUEST] = {"main/Z1_Heat_Request_Temp", "TOP27", -5, 80, true},
     [PANEL_HM_ZONE_SENSOR] = {"main/Z1_Sensor_Settings", "TOP111", 0, 3, true},
+    [PANEL_HM_HEATING_CONTROL] = {"main/Heating_Control", "TOP139", 0, 1, true},
+    [PANEL_HM_QUIET] = {"main/Quiet_Mode_Level", "TOP18", 0, 3, true},
+    [PANEL_HM_POWERFUL] = {"main/Powerful_Mode_Time", "TOP17", 0, 3, true},
     [PANEL_HM_FIELD_COUNT + 0] = {"main/Operations_Hours", "TOP11", 0, 0, true},
     [PANEL_HM_FIELD_COUNT + 1] = {"main/Operations_Counter", "TOP12", 0, 0, true},
     [PANEL_HM_FIELD_COUNT + 2] = {"main/Room_Heater_Operations_Hours", "TOP90", 0, 0, true},
@@ -105,6 +109,7 @@ bool panel_heishamon_configure(const char *value, uint64_t expiry)
     stale_ms = expiry;
     memset(&model, 0, sizeof(model));
     model.availability_revision = ++revision;
+    model.mqtt_generation = model.availability_revision;
     pthread_mutex_unlock(&mutex);
     return true;
 }
@@ -253,6 +258,7 @@ static bool receive_locked(const char *name, const void *payload, size_t length,
     if (availability) {
         if (text_valid && !strcmp(text, "Offline")) {
             model.availability_revision = ++revision;
+            model.mqtt_generation = model.availability_revision;
             model.offline = true;
             model.mqtt_offline = true;
             clear_readings();
@@ -439,6 +445,7 @@ void panel_heishamon_snapshot(uint64_t now_ms, panel_hm_snapshot_t *snapshot)
     if (!snapshot) return;
     memset(snapshot, 0, sizeof(*snapshot));
     if (pthread_mutex_lock(&mutex) != 0) return;
+    snapshot->mqtt_generation = model.mqtt_generation;
     snapshot->mqtt_status = model.mqtt_unavailable ? PANEL_HM_UNAVAILABLE :
         model.mqtt_offline ? PANEL_HM_OFFLINE : !model.mqtt_received ? PANEL_HM_WAITING :
         fresh(now_ms, model.mqtt_ms) ? PANEL_HM_LIVE : PANEL_HM_STALE;
@@ -509,7 +516,29 @@ void panel_heishamon_transport_lost(void)
     model.unavailable = true;
     model.mqtt_unavailable = true;
     model.availability_revision = ++revision;
+    model.mqtt_generation = model.availability_revision;
     for (unsigned i = 0; i < PANEL_HM_PARAMETER_COUNT; ++i)
         if (model.tracking[i].source == SOURCE_MQTT) invalidate(i);
     pthread_mutex_unlock(&mutex);
+}
+
+uint64_t panel_heishamon_mqtt_revision(panel_hm_field_t field, int expected, bool *matches)
+{
+    *matches = false;
+    if ((unsigned)field >= PANEL_HM_FIELD_COUNT) return 0;
+    pthread_mutex_lock(&mutex);
+    uint64_t result = model.tracking[field].source == SOURCE_MQTT ? model.tracking[field].revision : 0;
+    *matches = model.fields[field].known && model.fields[field].value == expected;
+    pthread_mutex_unlock(&mutex);
+    return result;
+}
+
+bool panel_heishamon_command_topic(const char *command, char *topic, size_t capacity)
+{
+    if (!command || !*command || !topic || !capacity || strchr(command, '/') ||
+        strchr(command, '+') || strchr(command, '#')) return false;
+    pthread_mutex_lock(&mutex);
+    int length = snprintf(topic, capacity, "%s/commands/%s", prefix, command);
+    pthread_mutex_unlock(&mutex);
+    return length > 0 && (size_t)length < capacity;
 }

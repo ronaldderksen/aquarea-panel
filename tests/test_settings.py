@@ -194,6 +194,7 @@ class SettingsTest(unittest.TestCase):
         server.hidden, server.extra = set(hidden), extra
         data = [
             (0,"Heatpump_State",1),(1,"Pump_Flow",17.2),(4,"Operating_Mode_State",4),
+            (17,"Powerful_Mode_Time",0),(18,"Quiet_Mode_Level",0),(139,"Heating_Control",0),
             (5,"Main_Inlet_Temp",28.5),(6,"Main_Outlet_Temp",32.25),(7,"Main_Target_Temp",32),
             (8,"Compressor_Freq",38),(9,"DHW_Target_Temp",48),(10,"DHW_Temp",46),
             (11,"Operations_Hours",4294967295),(12,"Operations_Counter",445),(14,"Outside_Temp",7),

@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Exercise commands through the real local broker on an isolated port.
+
+No HTTP adapter or proxy is linked into this probe. No real heat pump is used.
+Requires the built desktop broker and paho-mqtt==2.1.0.
+"""
+import json
+import os
+from pathlib import Path
+import queue
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import paho.mqtt.client as mqtt
+
+ROOT = Path(__file__).resolve().parents[1]
+DESKTOP = ROOT / "build/desktop"
+HARNESS = r'''
+#define _POSIX_C_SOURCE 200809L
+#include "panel_control.h"
+#include "panel_heishamon.h"
+#include "panel_mqtt_broker.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+static void *run(void *arg) { (void)arg; panel_mqtt_broker_run(); return NULL; }
+int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    panel_heishamon_configure("panel_test", 360000);
+    pthread_t broker;
+    if (pthread_create(&broker, NULL, run, NULL)) return 2;
+    char line[128];
+    while (fgets(line, sizeof(line), stdin)) {
+        if (!strncmp(line, "quit", 4)) break;
+        int action, value;
+        bool ok = true;
+        if (sscanf(line, "request %d %d", &action, &value) == 2)
+            ok = panel_control_request((panel_cv_action_t)action, value);
+        if (!strncmp(line, "clear_http", 10)) panel_heishamon_clear_http();
+        if (!strncmp(line, "stop", 4)) {
+            panel_mqtt_broker_stop(); pthread_join(broker, NULL); broker = 0;
+        }
+        panel_cv_command_snapshot_t view;
+        panel_control_snapshot(&view);
+        printf("CONTROL {\"ok\":%s,\"available\":%s,\"busy\":%s,\"message\":\"%s\"}\n",
+            ok ? "true" : "false", view.available ? "true" : "false",
+            view.busy ? "true" : "false", view.message);
+    }
+    if (broker) { panel_mqtt_broker_stop(); pthread_join(broker, NULL); }
+    return 0;
+}
+'''
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+class ControlTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory(prefix="aquarea-control-")
+        cls.port = free_port()
+        source = Path(cls.directory.name) / "probe.c"
+        source.write_text(HARNESS)
+        cls.binary = Path(cls.directory.name) / "probe"
+        component = DESKTOP / "_deps/desktop_mosquitto-src"
+        subprocess.run([
+            *shlex.split(os.environ.get("HOST_CC", "cc")), "-std=c99", "-pthread",
+            "-Wall", "-Wextra", "-Werror", f"-DPANEL_MQTT_PORT={cls.port}",
+            "-I", str(ROOT / "main"), "-I", str(component / "port/include"),
+            "-I", str(component / "mosquitto/include"),
+            "-I", str(ROOT / "targets/desktop/mosquitto/compat"), str(source),
+            *(str(ROOT / "main" / name) for name in ("panel_control.c", "panel_heishamon.c", "panel_mqtt_broker.c")),
+            str(DESKTOP / "mosquitto/libaquarea_mosquitto.a"), "-lm",
+            "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections",
+            "-o", str(cls.binary),
+        ], check=True)
+
+    @classmethod
+    def tearDownClass(cls): cls.directory.cleanup()
+
+    def setUp(self):
+        self.log = tempfile.TemporaryFile(mode="a+")
+        self.process = subprocess.Popen([str(self.binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=self.log, text=True, bufsize=1)
+        self.clients = []
+        self.addCleanup(self.cleanup)
+        self.wait(lambda state: state["available"])
+        self.client, self.messages = self.connect()
+        self.feedback("Heating_Control", "0")
+        self.feedback("Quiet_Mode_Level", "0")
+        self.feedback("Powerful_Mode_Time", "0")
+        self.feedback("Operating_Mode_State", "4")
+        self.feedback("Z1_Sensor_Settings", "0")
+        self.feedback("Heating_Mode", "0")
+        self.feedback("Z1_Heat_Request_Temp", "-4")
+
+    def cleanup(self):
+        for client in self.clients: client.disconnect(); client.loop_stop()
+        if self.process.poll() is None:
+            self.process.stdin.write("quit\n"); self.process.stdin.flush()
+            self.assertEqual(self.process.wait(timeout=5), 0)
+        self.process.stdin.close(); self.process.stdout.close(); self.log.close()
+
+    def command(self, value="status"):
+        self.process.stdin.write(value + "\n"); self.process.stdin.flush()
+        while line := self.process.stdout.readline():
+            if line.startswith("CONTROL "): return json.loads(line[8:])
+        self.fail("Broker probe exited")
+
+    def wait(self, predicate, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            state = self.command()
+            if predicate(state): return state
+            time.sleep(.025)
+        self.fail(f"Timed out: {state}")
+
+    def connect(self, no_local=False):
+        connected, subscribed = threading.Event(), threading.Event()
+        received = queue.Queue()
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+        client.on_connect = lambda c, u, f, r, p: connected.set() if not r.is_failure else None
+        client.on_subscribe = lambda *args: subscribed.set()
+        client.on_message = lambda c, u, message: received.put(message)
+        client.connect("127.0.0.1", self.port)
+        client.loop_start(); self.clients.append(client)
+        self.assertTrue(connected.wait(3))
+        client.subscribe("panel_test/commands/#", options=mqtt.SubscribeOptions(qos=0, noLocal=no_local))
+        self.assertTrue(subscribed.wait(3))
+        return client, received
+
+    def feedback(self, topic, value):
+        self.client.publish("panel_test/main/" + topic, value, qos=1).wait_for_publish(3)
+
+    def request(self, action, value, name):
+        self.assertTrue(self.command(f"request {action} {value}")["ok"])
+        message = self.messages.get(timeout=3)
+        self.assertEqual((message.topic, message.payload, message.qos, message.retain),
+                         ("panel_test/commands/" + name, str(value).encode(), 0, False))
+        self.wait(lambda state: state["busy"] and "Waiting" in state["message"])
+        return message
+
+    def test_commands_local_nonretained_and_fresh_confirmation(self):
+        for action, value, command, topic in (
+            (1, 1, "SetHeatingControl", "Heating_Control"),
+            (0, 0, "SetHeatingControl", "Heating_Control"),
+            (2, 2, "SetQuietMode", "Quiet_Mode_Level"),
+            (3, 3, "SetPowerfulMode", "Powerful_Mode_Time"),
+            (4, -3, "SetZ1HeatRequestTemperature", "Z1_Heat_Request_Temp"),
+            (5, 3, "SetOperationMode", "Operating_Mode_State"),
+        ):
+            self.request(action, value, command)
+            self.assertFalse(self.command("request 2 0")["ok"])
+            self.assertNotIn("Confirmed", self.command()["message"])
+            self.feedback(topic, str(value))
+            self.wait(lambda state: not state["busy"] and "Confirmed" in state["message"])
+            self.assertTrue(self.messages.empty())
+        _, replay = self.connect()
+        time.sleep(.2)
+        self.assertTrue(replay.empty(), "Commands must not be retained")
+        # The proxy relies on MQTT 5 No Local on this exact embedded broker.
+        bridge, no_echo = self.connect(no_local=True)
+        bridge.publish("panel_test/commands/TestNoLocal", "0", qos=0).wait_for_publish(3)
+        self.assertEqual(self.messages.get(timeout=3).payload, b"0")
+        time.sleep(.2)
+        self.assertTrue(no_echo.empty(), "MQTT 5 No Local must suppress bridge echoes")
+        self.command("stop")
+        self.assertFalse(self.command("request 2 0")["ok"])
+
+    def test_active_settings_do_not_republish_commands(self):
+        for action, value in ((0, 0), (2, 0), (3, 0), (4, -4), (5, 4)):
+            state = self.command(f"request {action} {value}")
+            self.assertTrue(state["ok"])
+            self.assertFalse(state["busy"])
+            self.assertIn("Already set", state["message"])
+        time.sleep(.2)
+        self.assertTrue(self.messages.empty())
+
+    def test_online_republication_and_http_reset_do_not_cancel_mqtt_request(self):
+        for value, event in ((1, "online"), (2, "http_reset")):
+            with self.subTest(event=event):
+                self.request(2, value, "SetQuietMode")
+                if event == "online":
+                    self.client.publish("panel_test/LWT", "Online", qos=1).wait_for_publish(3)
+                else:
+                    self.command("clear_http")
+                self.feedback("Quiet_Mode_Level", str(value))
+                self.wait(lambda state: not state["busy"])
+                self.assertIn("Confirmed", self.command()["message"])
+
+    def test_validation_disconnect_and_no_retry(self):
+        for action, value in ((2, 4), (3, -1), (4, -6), (5, 0), (1, 0), (99, 0)):
+            self.assertFalse(self.command(f"request {action} {value}")["ok"])
+        self.feedback("Heating_Mode", "1")
+        self.assertFalse(self.command("request 4 -3")["ok"])
+        self.feedback("Heating_Mode", "0")
+        self.request(2, 1, "SetQuietMode")
+        self.client.publish("panel_test/LWT", "Offline", qos=1).wait_for_publish(3)
+        self.client.publish("panel_test/LWT", "Online", qos=1).wait_for_publish(3)
+        self.feedback("Quiet_Mode_Level", "1")
+        self.wait(lambda state: not state["busy"] and "cancelled" in state["message"])
+        self.assertTrue(self.messages.empty())
+        self.request(2, 2, "SetQuietMode")
+        self.feedback("Quiet_Mode_Level", "1")
+        self.wait(lambda state: not state["busy"] and "No fresh confirmation" in state["message"], timeout=17)
+        self.assertTrue(self.messages.empty(), "Unconfirmed commands must not be retried")
+
+if __name__ == "__main__": unittest.main()

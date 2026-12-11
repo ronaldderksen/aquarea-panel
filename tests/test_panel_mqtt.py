@@ -116,6 +116,10 @@ int mosq_broker_run(struct mosq_broker_config *config) {
     return 1; /* Simulate startup failure: no unsafe automatic retry. */
 }
 void mosq_broker_stop(void) {}
+void panel_mqtt_set_tick(void (*callback)(void)) { (void)callback; }
+bool panel_mqtt_publish(const char *topic, const char *payload) {
+    (void)topic; (void)payload; return false;
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     if(strcmp(argv[1], "disabled") == 0) {
@@ -160,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix="aquarea-mqtt-test-") as temporary:
         "-I", str(directory), "-I", str(root / "main"),
         "-I", str(component / "port/include"),
         "-I", str(component / "mosquitto/include"),
-        str(root / "main/panel_mqtt.c"), str(root / "main/panel_mqtt_broker.c"), str(root / "main/panel_heishamon.c"), "-lm", str(source), "-o", str(binary),
+        str(root / "main/panel_control.c"), str(root / "main/panel_mqtt.c"), str(root / "main/panel_mqtt_broker.c"), str(root / "main/panel_heishamon.c"), "-lm", str(source), "-o", str(binary),
     ], check=True)
     for scenario in ("disabled", "connected", "waiting", "wifi_failed", "allocation"):
         result = subprocess.run([str(binary), scenario], check=True, timeout=5, capture_output=True, text=True)

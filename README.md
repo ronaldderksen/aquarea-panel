@@ -5,7 +5,7 @@ You can build the firmware without connecting a board.
 
 This project is still in development. It currently shows a thermostat home screen for space heating (CV) and hot water
 (TANK), with Wi-Fi, a built-in MQTT broker and wireless firmware updates on both boards.
-HeishaMon readings update the interface; heat pump controls are not available yet.
+HeishaMon readings update the interface. Tap CV to open its live readings and heating controls.
 
 ## Choose your board
 
@@ -267,20 +267,33 @@ IDs to 64 bytes; longer values are marked as truncated. These are console logs,
 not persistent history or an MQTT packet capture. Broker-generated Last Wills
 are not passed to this incoming-publication callback.
 
-The home screen shows flow and tank temperatures, targets, outdoor temperature,
-water flow, compressor frequency, electrical/thermal power, and instantaneous
-COP when the required readings are valid. Heating, DHW, standby, defrost, and
-reported fault states update from received feedback. The CV target uses zone 1's
-water target where available, otherwise the main target during space operation;
-it is not assumed to be a room temperature or curve correction.
+The home screen shows the selected external room temperature and room target in
+CV, alongside tank temperatures, outdoor temperature, water flow and instantaneous
+COP when available. Missing room readings stay unknown. Flow temperature, reported
+water target and other pump readings are available in **Heat pump details**.
+Heating, DHW, standby, defrost and reported faults follow received feedback.
 
-When the fetched zone 1 sensor is water temperature and fresh MQTT feedback
-confirms weather compensation, the CV dial shows the reported curve correction
-in K, with the current flow temperature below it. Direct water control retains
-the flow temperature display. Missing sensor/mode feedback never enables the
-correction view. The endpoints show `Min -5` and `Max +5` beside the bottom of the
-arc, using HeishaMon's documented correction range of -5 to +5 K. These fixed
-protocol bounds are not read from the pump. The arc follows the reported offset.
+Tap **CV** for a full-screen layout with live room temperature, room target and
+all heating controls visible together, without scrolling. Room target +/- changes the panel's local preference
+immediately; it does not regulate the heat pump. A selected room-target listen
+topic can supply new target values.
+
+Pump controls use Panasonic names: **Comfort**, **Efficiency**, **Powerful**
+(Off, 30, 60 or 90 minutes) and **Quiet** (Off, Level 1, 2 or 3).
+**Space heating** switches between Heat+DHW and DHW-only, preserving tank
+operation; it is unavailable in other operating modes. **Curve shift** is
+available from -5 to +5 K with confirmed water control and weather compensation.
+Unavailable or unknown settings have disabled controls.
+
+Connect HeishaMon's MQTT publications and command subscription to the panel's
+built-in broker before using pump controls. Each button publishes one command
+locally under `<prefix>/commands/`, with QoS 0 and retain disabled. The panel
+needs no proxy configuration or external broker address. The saved HTTP address
+is only used for the existing measurement refresh, not for commands.
+The panel waits for newer matching MQTT feedback before reporting confirmation.
+Failed or unconfirmed requests are never retried automatically.
+No pump commands are sent on startup, reconnect or Reload. Hardware acceptance
+of these controls still needs validation on the actual installation.
 
 Use the same topic prefix on HeishaMon and the panel. Firmware settings are under
 **Aquarea Panel > HeishaMon MQTT topic prefix** and **HeishaMon value expiry** in
@@ -507,7 +520,7 @@ Use `--screenshot output.bmp` to save a preview and exit.
 
 The home screen updates from HeishaMon messages on the configured prefix.
 Missing, invalid, offline, or expired readings remain unknown. The settings button
-opens the HeishaMon address settings. Heat pump control is not yet available.
+opens the HeishaMon address and room-topic settings. Tap CV for heating controls.
 
 ## Save the HeishaMon address
 

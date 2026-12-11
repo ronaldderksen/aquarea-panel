@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix="aquarea-live-gui-") as temporary:
         f'-DLV_CONF_PATH="{root / "targets/desktop/lv_conf.h"}"', "-DLV_KCONFIG_IGNORE",
         "-I", str(root / "main"), "-I", str(desktop / "_deps/lvgl-src"),
         str(root / "tests/test_heishamon_gui.c"), str(root / "main/panel_gui.c"),
-        str(root / "main/panel_heishamon.c"),
+        str(root / "main/panel_heishamon.c"), str(root / "main/panel_control.c"),
         str(desktop / "libaquarea_settings.a"), str(desktop / "libaquarea_cjson.a"),
         str(desktop / "_deps/lvgl-build/lib/liblvgl.a"), *sdl_flags, "-lm", "-o", str(binary),
         *curl_flags,

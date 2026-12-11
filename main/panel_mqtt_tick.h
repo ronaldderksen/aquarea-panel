@@ -1,0 +1,8 @@
+#pragma once
+
+/* Set/clear on the broker thread, before/after mosq_broker_run. */
+void panel_mqtt_set_tick(void (*callback)(void));
+
+#include <stdbool.h>
+/* Broker-thread only: upstream API, QoS 0 and retain=false. */
+bool panel_mqtt_publish(const char *topic, const char *payload);

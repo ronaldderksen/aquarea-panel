@@ -6,6 +6,7 @@
 #include "panel_heishamon.h"
 #include "panel_time.h"
 #include "panel_settings.h"
+#include "panel_control.h"
 #include <stdio.h>
 #include <inttypes.h>
 #include <math.h>
@@ -19,17 +20,26 @@ static lv_obj_t *detail_values[16];
 static void refresh(lv_timer_t *timer);
 static const char *zone_sensor_name(const panel_hm_snapshot_t *state);
 static lv_timer_t *refresh_timer;
-static struct {
+typedef struct {
     lv_obj_t *current, *target, *status, *arc, *subtitle, *reading, *unit;
     lv_obj_t *target_caption;
-} thermostats[2];
+} thermostat_view_t;
+static thermostat_view_t thermostats[2], expanded_cv;
+static void thermostat(lv_obj_t *parent, int x, int y, bool tank, thermostat_view_t *view, bool interactive);
 static lv_obj_t *metric_values[3], *connection_label[2], *connection_dot[2], *fault_label;
 static lv_obj_t *compressor_label, *power_label;
 static lv_obj_t *settings_host, *settings_message, *settings_keyboard, *settings_sensor, *settings_target;
 static lv_obj_t *settings_confirm;
-static lv_obj_t *cv_overlay, *cv_current, *cv_reading, *cv_unit, *cv_arc;
-static lv_obj_t *cv_target_label, *cv_message, *cv_confirm;
-static int cv_draft, cv_initial;
+static lv_obj_t *cv_overlay, *cv_message, *cv_command_message;
+static int cv_target;
+static bool cv_target_save_failed;
+static lv_obj_t *cv_control_values[5];
+static struct {
+    lv_obj_t *button;
+    panel_cv_action_t action;
+    int value;
+} cv_buttons[18];
+static unsigned cv_button_count;
 static char sensor_options[PANEL_ROOM_SENSOR_MAX + 2][PANEL_ROOM_TOPIC_MAX + 1];
 static size_t sensor_option_count;
 static char target_options[PANEL_ROOM_SENSOR_MAX + 2][PANEL_ROOM_TOPIC_MAX + 1];
@@ -131,73 +141,73 @@ static lv_obj_t *centered(lv_obj_t *parent, const char *text, int y,
     return obj;
 }
 
-static bool save_cv_target(void)
-{
-    if (!panel_settings_save_room_target(cv_draft)) {
-        lv_label_set_text(cv_message, "Cannot save room target; try again");
-        return false;
-    }
-    cv_initial = cv_draft;
-    lv_label_set_text(cv_message, "Saved on this panel");
-    return true;
-}
-
 static void cv_close(lv_event_t *event)
 {
     (void)event;
     if (cv_overlay) lv_obj_delete(cv_overlay);
-    cv_overlay = cv_current = cv_reading = cv_unit = cv_arc = NULL;
-    cv_target_label = cv_message = cv_confirm = NULL;
-}
-
-static void cv_save(lv_event_t *event)
-{
-    if (save_cv_target()) cv_close(event);
-}
-
-static void cv_keep_editing(lv_event_t *event)
-{
-    (void)event;
-    if (cv_confirm) lv_obj_delete(cv_confirm);
-    cv_confirm = NULL;
-}
-
-static void cv_save_leave(lv_event_t *event)
-{
-    cv_keep_editing(event);
-    if (save_cv_target()) cv_close(NULL);
-}
-
-static void cv_back(lv_event_t *event)
-{
-    (void)event;
-    if (cv_confirm) return;
-    if (cv_draft == cv_initial) { cv_close(NULL); return; }
-    cv_confirm = box(cv_overlay, 0, 0, 720, 720, BG, 0);
-    lv_obj_add_flag(cv_confirm, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *dialog = box(cv_confirm, 48, 172, 624, 386, CARD, 20);
-    label(dialog, "Unsaved changes", 24, 24, body_font(), TEXT);
-    label(dialog, "Save your room target before leaving?", 24, 66, small_font(), MUTED);
-    const char *names[] = {"Save and leave", "Discard changes", "Keep editing"};
-    lv_event_cb_t callbacks[] = {cv_save_leave, cv_close, cv_keep_editing};
-    for (int i = 0; i < 3; ++i) {
-        lv_obj_t *button = box(dialog, 24, 118 + i * 82, 576, 64, BORDER, 14);
-        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(button, callbacks[i], LV_EVENT_CLICKED, NULL);
-        lv_obj_center(label(button, names[i], 0, 0, body_font(), TEXT));
-    }
+    cv_overlay = cv_message = cv_command_message = NULL;
+    memset(&expanded_cv, 0, sizeof(expanded_cv));
 }
 
 static void cv_adjust(lv_event_t *event)
 {
     int step = (int)(intptr_t)lv_event_get_user_data(event);
-    int next = cv_draft + step;
+    /* Include feedback received since the last GUI refresh in this adjustment. */
+    refresh(NULL);
+    int next = cv_target + step;
     if (next < PANEL_ROOM_TARGET_MIN || next > PANEL_ROOM_TARGET_MAX) return;
-    cv_draft = next;
-    char text[32];
-    snprintf(text, sizeof(text), "%.1f °C", cv_draft / 10.0);
-    lv_label_set_text(cv_target_label, text);
-    lv_label_set_text(cv_message, cv_draft == cv_initial ? "" : "Unsaved changes");
+    if (!panel_settings_save_room_target(next)) {
+        cv_target_save_failed = true;
+        if (cv_message) lv_label_set_text(cv_message, "Cannot save room target; try again");
+        refresh(NULL);
+        return;
+    }
+    cv_target_save_failed = false;
+    if (cv_message) lv_label_set_text(cv_message, "Saved on this panel");
+    refresh(NULL);
+}
+
+static void cv_target_buttons(lv_obj_t *parent, int width, int y)
+{
+    const char *names[] = {"-", "+"};
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t *button = box(parent, i ? width - 88 : 20, y, 68, 44, BORDER, 12);
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(button, cv_adjust, LV_EVENT_CLICKED,
+                           (void *)(intptr_t)(i ? PANEL_ROOM_TARGET_STEP : -PANEL_ROOM_TARGET_STEP));
+        lv_obj_center(label(button, names[i], 0, 0, body_font(), TEXT));
+        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
+    }
+}
+
+static void cv_command_click(lv_event_t *event)
+{
+    unsigned index = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    if (index >= cv_button_count) return;
+    int value = cv_buttons[index].value;
+    if (cv_buttons[index].action == PANEL_CV_SHIFT) {
+        panel_hm_snapshot_t view;
+        panel_heishamon_snapshot(panel_now_ms(), &view);
+        if (!view.curve_correction.known) return;
+        value += (int)view.curve_correction.value;
+    }
+    if (!panel_control_request(cv_buttons[index].action, value))
+        lv_label_set_text(cv_command_message, "Control unavailable; check connection and feedback");
+    refresh(NULL);
+}
+
+static void cv_control_button(lv_obj_t *parent, const char *name, int x, int y, int width, int height,
+                              panel_cv_action_t action, int value)
+{
+    unsigned index = cv_button_count++;
+    lv_obj_t *button = box(parent, x, y, width, height, BORDER, 12);
+    cv_buttons[index].button = button;
+    cv_buttons[index].action = action;
+    cv_buttons[index].value = value;
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(button, cv_command_click, LV_EVENT_CLICKED, (void *)(uintptr_t)index);
+    lv_obj_center(label(button, name, 0, 0, small_font(), TEXT));
+    if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
 }
 
 static void open_cv(lv_event_t *event)
@@ -209,49 +219,83 @@ static void open_cv(lv_event_t *event)
     panel_target_snapshot(&target_view);
     bool known = *target_view.selected ? target_view.temperature.known : settings.room_target_set;
     int effective = *target_view.selected ? (int)lroundf(target_view.temperature.value * 10) : settings.room_target_tenths;
-    cv_initial = cv_draft = known ? effective : 200;
+    cv_target = known ? effective : 200;
     cv_overlay = box(lv_screen_active(), 0, 0, 720, 720, BG, 0);
     lv_obj_add_flag(cv_overlay, LV_OBJ_FLAG_CLICKABLE);
-    label(cv_overlay, "CV", 32, 38, compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, HEAT);
-    lv_obj_t *back = box(cv_overlay, 568, 30, 120, 58, CARD, 14);
+    /* A fixed square layout keeps every action visible on both displays. */
+    lv_obj_t *back = box(cv_overlay, 604, 14, 92, 48, BG, 12);
+    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(back, cv_back, LV_EVENT_CLICKED, NULL);
-    lv_obj_center(label(back, "Back", 0, 0, body_font(), TEXT));
-    lv_obj_t *card = box(cv_overlay, 32, 130, 656, 472, CARD, 26);
-    cv_arc = lv_arc_create(card);
-    lv_obj_set_pos(cv_arc, px(20), px(70));
-    lv_obj_set_size(cv_arc, px(320), px(320));
-    lv_arc_set_rotation(cv_arc, 135);
-    lv_arc_set_bg_angles(cv_arc, 0, 270);
-    lv_obj_set_style_bg_opa(cv_arc, LV_OPA_TRANSP, LV_PART_KNOB);
-    lv_obj_set_style_arc_color(cv_arc, lv_color_hex(HEAT), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(cv_arc, lv_color_hex(0x4A3F37), LV_PART_MAIN);
-    lv_obj_remove_flag(cv_arc, LV_OBJ_FLAG_CLICKABLE);
-    cv_reading = label(card, "", 108, 146, small_font(), HEAT);
-    cv_current = label(card, "", 90, 184, compact ? &lv_font_montserrat_32 : &lv_font_montserrat_48, TEXT);
-    cv_unit = label(card, "", 160, 250, body_font(), MUTED);
-    lv_obj_t *readouts[] = {cv_reading, cv_current, cv_unit};
-    for (unsigned i = 0; i < sizeof(readouts) / sizeof(readouts[0]); ++i) {
-        lv_obj_set_x(readouts[i], px(20));
-        lv_obj_set_width(readouts[i], px(320));
-        lv_obj_set_style_text_align(readouts[i], LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_event_cb(back, cv_close, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(label(back, "Back", 0, 0, small_font(), MUTED));
+
+    lv_obj_t *reading = box(cv_overlay, 24, 72, 320, 332, CARD, 24);
+    label(reading, "CV", 24, 18, body_font(), HEAT);
+    expanded_cv.subtitle = label(reading, "", 24, 48, small_font(), MUTED);
+    expanded_cv.arc = lv_arc_create(reading);
+    lv_obj_remove_style_all(expanded_cv.arc);
+    lv_obj_set_pos(expanded_cv.arc, px(60), px(82));
+    lv_obj_set_size(expanded_cv.arc, px(200), px(200));
+    lv_arc_set_rotation(expanded_cv.arc, 135);
+    lv_arc_set_bg_angles(expanded_cv.arc, 0, 270);
+    lv_obj_set_style_arc_color(expanded_cv.arc, lv_color_hex(HEAT), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(expanded_cv.arc, lv_color_hex(0x4A3F37), LV_PART_MAIN);
+    lv_obj_set_style_arc_width(expanded_cv.arc, px(9), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(expanded_cv.arc, px(9), LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(expanded_cv.arc, true, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(expanded_cv.arc, true, LV_PART_MAIN);
+    lv_obj_remove_flag(expanded_cv.arc, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    expanded_cv.reading = centered(reading, "ROOM", 112, small_font(), HEAT);
+    expanded_cv.current = centered(reading, "--", 138,
+        compact ? &lv_font_montserrat_32 : &lv_font_montserrat_48, TEXT);
+    expanded_cv.unit = centered(reading, "°C", 194, body_font(), MUTED);
+    expanded_cv.status = centered(reading, "", 238, small_font(), MUTED);
+
+    lv_obj_t *target = box(cv_overlay, 364, 72, 332, 332, CARD, 24);
+    expanded_cv.target_caption = label(target, "Room target", 20, 18, small_font(), MUTED);
+    expanded_cv.target = label(target, "-- °C", 20, 48,
+        compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
+    cv_target_buttons(reading, 320, 276);
+    box(target, 20, 104, 292, 1, BORDER, 0);
+    label(target, "Space heating", 20, 120, small_font(), MUTED);
+    label(target, "Heating control", 20, 214, small_font(), MUTED);
+    cv_control_values[0] = label(target, "--", 218, 120, small_font(), HEAT);
+    cv_control_values[1] = label(target, "--", 218, 214, small_font(), HEAT);
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_set_width(cv_control_values[i], px(94));
+        lv_label_set_long_mode(cv_control_values[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(cv_control_values[i], LV_TEXT_ALIGN_RIGHT, 0);
     }
-    label(card, "Room target", 366, 110, body_font(), WATER);
-    cv_target_label = label(card, "", 366, 164, compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
-    char text[32];
-    snprintf(text, sizeof(text), "%.1f °C", cv_draft / 10.0);
-    lv_label_set_text(cv_target_label, text);
-    const char *names[] = {"-", "+", "Save"};
-    for (int i = 0; i < 3; ++i) {
-        lv_obj_t *button = box(card, 366 + (i == 1 ? 128 : 0), i == 2 ? 334 : 242,
-                               i == 2 ? 244 : 116, 68, BORDER, 14);
-        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(button, i == 2 ? cv_save : cv_adjust, LV_EVENT_CLICKED,
-                           (void *)(intptr_t)(i == 0 ? -PANEL_ROOM_TARGET_STEP : PANEL_ROOM_TARGET_STEP));
-        lv_obj_center(label(button, names[i], 0, 0, body_font(), TEXT));
-        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
+    cv_button_count = 0;
+    cv_control_button(target, "On", 20, 146, 140, 52, PANEL_CV_HEATING, 4);
+    cv_control_button(target, "Off", 172, 146, 140, 52, PANEL_CV_HEATING, 3);
+    cv_control_button(target, "Comfort", 20, 240, 140, 52, PANEL_CV_COMFORT, 0);
+    cv_control_button(target, "Efficiency", 172, 240, 140, 52, PANEL_CV_EFFICIENCY, 1);
+
+    lv_obj_t *power = box(cv_overlay, 24, 420, 320, 132, CARD, 24);
+    lv_obj_t *quiet_card = box(cv_overlay, 364, 420, 332, 132, CARD, 24);
+    label(power, "Powerful", 20, 18, body_font(), TEXT);
+    label(quiet_card, "Quiet", 20, 18, body_font(), TEXT);
+    cv_control_values[2] = label(power, "--", 224, 22, small_font(), HEAT);
+    cv_control_values[3] = label(quiet_card, "--", 236, 22, small_font(), HEAT);
+    const char *powerful[] = {"Off", "30 min", "60 min", "90 min"};
+    const char *quiet[] = {"Off", "1", "2", "3"};
+    for (int i = 0; i < 4; ++i) {
+        cv_control_button(power, powerful[i], 16 + i * 74, 62, 66, 52, PANEL_CV_POWERFUL, i);
+        cv_control_button(quiet_card, quiet[i], 16 + i * 77, 62, 69, 52, PANEL_CV_QUIET, i);
     }
-    cv_message = label(cv_overlay, known ? (*target_view.selected ? "Listening for room target changes" : "Saved on this panel") : "Choose and save a room target", 32, 626, small_font(), MUTED);
+    lv_obj_t *curve = box(cv_overlay, 24, 568, 672, 86, CARD, 24);
+    label(curve, "Curve shift", 20, 14, small_font(), MUTED);
+    cv_control_values[4] = label(curve, "--", 20, 40, body_font(), HEAT);
+    cv_control_button(curve, "-1 K", 384, 18, 120, 50, PANEL_CV_SHIFT, -1);
+    cv_control_button(curve, "+1 K", 520, 18, 132, 50, PANEL_CV_SHIFT, 1);
+
+    cv_message = label(cv_overlay, "", 24, 668, small_font(), MUTED);
+    lv_obj_set_width(cv_message, px(320));
+    lv_label_set_long_mode(cv_message, LV_LABEL_LONG_WRAP);
+    cv_command_message = label(cv_overlay, "", 364, 668, small_font(), MUTED);
+    lv_obj_set_width(cv_command_message, px(332));
+    lv_label_set_long_mode(cv_command_message, LV_LABEL_LONG_WRAP);
     refresh(NULL);
 }
 
@@ -561,11 +605,11 @@ static void equipment_icon(lv_obj_t *parent, bool tank, uint32_t accent)
     }
 }
 
-static void thermostat(lv_obj_t *parent, int x, bool tank)
+static void thermostat(lv_obj_t *parent, int x, int y, bool tank, thermostat_view_t *view, bool interactive)
 {
     uint32_t accent = tank ? WATER : HEAT;
-    lv_obj_t *card = box(parent, x, 178, 318, 376, CARD, 26);
-    if (!tank) {
+    lv_obj_t *card = box(parent, x, y, 318, 376, CARD, 26);
+    if (interactive && !tank) {
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(card, open_cv, LV_EVENT_CLICKED, NULL);
     }
@@ -574,13 +618,13 @@ static void thermostat(lv_obj_t *parent, int x, bool tank)
     equipment_icon(card, tank, accent);
     label(card, tank ? "TANK" : "CV", 82, 22,
           compact ? &lv_font_montserrat_20 : &lv_font_montserrat_26, TEXT);
-    thermostats[tank].subtitle = label(card, tank ? "Hot water" : "Space heating", 82, 55, small_font(), MUTED);
+    view->subtitle = label(card, tank ? "Hot water" : "Space heating", 82, 55, small_font(), MUTED);
 
     /* Read-only temperature indication; this arc never sends a setpoint. */
     lv_obj_t *arc = lv_arc_create(card);
     lv_obj_remove_style_all(arc);
-    lv_obj_set_pos(arc, px(42), px(94));
-    lv_obj_set_size(arc, px(234), px(234));
+    lv_obj_set_pos(arc, px(tank ? 42 : 52), px(tank ? 94 : 84));
+    lv_obj_set_size(arc, px(tank ? 234 : 214), px(tank ? 234 : 214));
     lv_arc_set_rotation(arc, 135);
     lv_arc_set_bg_angles(arc, 0, 270);
     lv_arc_set_range(arc, 0, 1000);
@@ -588,7 +632,7 @@ static void thermostat(lv_obj_t *parent, int x, bool tank)
     lv_obj_set_style_arc_color(arc, lv_color_hex(accent), LV_PART_INDICATOR);
     lv_obj_set_style_arc_width(arc, px(10), LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
-    thermostats[tank].arc = arc;
+    view->arc = arc;
     lv_obj_set_style_arc_color(arc, lv_color_hex(tank ? 0x2C4954 : 0x4A3F37), LV_PART_MAIN);
     lv_obj_set_style_arc_width(arc, px(10), LV_PART_MAIN);
     lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
@@ -596,17 +640,18 @@ static void thermostat(lv_obj_t *parent, int x, bool tank)
     lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
     lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(arc, LV_OBJ_FLAG_SCROLLABLE);
-    thermostats[tank].reading = centered(card, tank ? "WATER" : "ROOM", 140, small_font(), accent);
-    thermostats[tank].current = centered(card, "--", 164,
+    view->reading = centered(card, tank ? "WATER" : "ROOM", tank ? 140 : 130, small_font(), accent);
+    view->current = centered(card, "--", tank ? 164 : 154,
              compact ? &lv_font_montserrat_32 : &lv_font_montserrat_48, TEXT);
-    thermostats[tank].unit = centered(card, "°C", 224, body_font(), MUTED);
-    thermostats[tank].status = centered(card, "Awaiting data", 272, small_font(), MUTED);
+    view->unit = centered(card, "°C", tank ? 224 : 208, body_font(), MUTED);
+    view->status = centered(card, "Awaiting data", tank ? 272 : 248, small_font(), MUTED);
 
+    if (!tank) cv_target_buttons(card, 318, 276);
     box(card, 22, 324, 274, 1, BORDER, 0);
-    thermostats[tank].target_caption = label(card, "Target", 24, 342, small_font(), MUTED);
+    view->target_caption = label(card, "Target", 24, 342, small_font(), MUTED);
     lv_obj_t *target = label(card, "-- °C", 0, 342, body_font(), TEXT);
     lv_obj_align(target, LV_ALIGN_TOP_RIGHT, -px(24), px(338));
-    thermostats[tank].target = target;
+    view->target = target;
 }
 
 static void set_text(lv_obj_t *object, const char *text)
@@ -693,6 +738,7 @@ static void refresh(lv_timer_t *timer)
     panel_settings_snapshot(&settings);
     panel_hm_reading_t room_target = *target_view.selected ? target_view.temperature :
         (panel_hm_reading_t){.known = settings.room_target_set, .value = settings.room_target_tenths / 10.0f};
+    cv_target = room_target.known ? (int)lroundf(room_target.value * 10) : 200;
     for (int tank = 0; tank < 2; ++tank) {
         panel_hm_reading_t current = tank ? field[PANEL_HM_TANK_TEMP] : room_view.temperature;
         format_reading(text, sizeof(text), current, "", tank ? 2 : 1);
@@ -710,27 +756,60 @@ static void refresh(lv_timer_t *timer)
         panel_hm_reading_t target = tank ? field[PANEL_HM_TANK_TARGET] : room_target;
         format_reading(text, sizeof(text), target, " °C", 1);
         set_text(thermostats[tank].target, text);
-        set_text(thermostats[tank].status, operating_status(&state, tank, tank ? current.known : field[PANEL_HM_POWER_STATE].known));
+        set_text(thermostats[tank].status, !tank && cv_target_save_failed ? "Cannot save target" :
+            operating_status(&state, tank, tank ? current.known : field[PANEL_HM_POWER_STATE].known));
         lv_obj_set_style_arc_opa(thermostats[tank].arc,
             current.known ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
         lv_arc_set_range(thermostats[tank].arc, 0, tank ? 1000 : 400);
         lv_arc_set_value(thermostats[tank].arc, current.known ? (int)(current.value * 10) : 0);
     }
     if (cv_overlay) {
-        if (cv_draft == cv_initial) {
-            if (room_target.known) cv_initial = cv_draft = (int)lroundf(room_target.value * 10);
-            format_reading(text, sizeof(text), room_target, " °C", 1);
-            set_text(cv_target_label, text);
-        } else if (*target_view.selected && room_target.known &&
-                   (int)lroundf(room_target.value * 10) != cv_initial) {
-            set_text(cv_message, "Target changed on MQTT; your edit is unsaved");
+        if (room_target.known) cv_target = (int)lroundf(room_target.value * 10);
+        format_reading(text, sizeof(text), room_target, " °C", 1);
+        set_text(expanded_cv.target, text);
+        set_text(expanded_cv.target_caption, lv_label_get_text(thermostats[0].target_caption));
+        set_text(expanded_cv.subtitle, lv_label_get_text(thermostats[0].subtitle));
+        set_text(expanded_cv.status, lv_label_get_text(thermostats[0].status));
+        set_text(expanded_cv.current, lv_label_get_text(thermostats[0].current));
+        set_text(expanded_cv.reading, lv_label_get_text(thermostats[0].reading));
+        set_text(expanded_cv.unit, lv_label_get_text(thermostats[0].unit));
+        lv_arc_set_range(expanded_cv.arc, lv_arc_get_min_value(thermostats[0].arc), lv_arc_get_max_value(thermostats[0].arc));
+        lv_arc_set_value(expanded_cv.arc, lv_arc_get_value(thermostats[0].arc));
+        lv_obj_set_style_arc_opa(expanded_cv.arc, lv_obj_get_style_arc_opa(thermostats[0].arc, LV_PART_INDICATOR), LV_PART_INDICATOR);
+        panel_cv_command_snapshot_t command;
+        panel_control_snapshot(&command);
+        if (*command.message) set_text(cv_command_message, command.message);
+        const panel_hm_field_t control_fields[] = {PANEL_HM_MODE, PANEL_HM_HEATING_CONTROL,
+            PANEL_HM_POWERFUL, PANEL_HM_QUIET, PANEL_HM_ZONE_REQUEST};
+        for (unsigned i = 0; i < 5; ++i) {
+            panel_hm_reading_t reading = field[control_fields[i]];
+            if (!reading.known) snprintf(text, sizeof(text), "--");
+            else if (i == 0) snprintf(text, sizeof(text), "%s", reading.value == 3 ? "Off" :
+                reading.value == 0 || reading.value == 4 ? "On" : "Other operating mode");
+            else if (i == 1) snprintf(text, sizeof(text), "%s", reading.value == 0 ? "Comfort" : "Efficiency");
+            else if (i == 2) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "%d min", (int)reading.value * 30);
+            else if (i == 3) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "Level %d", (int)reading.value);
+            else if (state.curve_correction.known) snprintf(text, sizeof(text), "%+.0f K", (double)state.curve_correction.value);
+            else snprintf(text, sizeof(text), "--");
+            set_text(cv_control_values[i], text);
         }
-        set_text(cv_current, lv_label_get_text(thermostats[0].current));
-        set_text(cv_reading, lv_label_get_text(thermostats[0].reading));
-        set_text(cv_unit, lv_label_get_text(thermostats[0].unit));
-        lv_arc_set_range(cv_arc, lv_arc_get_min_value(thermostats[0].arc), lv_arc_get_max_value(thermostats[0].arc));
-        lv_arc_set_value(cv_arc, lv_arc_get_value(thermostats[0].arc));
-        lv_obj_set_style_arc_opa(cv_arc, lv_obj_get_style_arc_opa(thermostats[0].arc, LV_PART_INDICATOR), LV_PART_INDICATOR);
+        for (unsigned i = 0; i < cv_button_count; ++i) {
+            panel_cv_action_t action = cv_buttons[i].action;
+            panel_hm_field_t parameter = action == PANEL_CV_HEATING ? PANEL_HM_MODE :
+                action == PANEL_CV_QUIET ? PANEL_HM_QUIET : action == PANEL_CV_POWERFUL ? PANEL_HM_POWERFUL :
+                action == PANEL_CV_SHIFT ? PANEL_HM_ZONE_REQUEST : PANEL_HM_HEATING_CONTROL;
+            bool enabled = command.available && !command.busy && state.mqtt_status == PANEL_HM_LIVE && field[parameter].known;
+            if (action == PANEL_CV_HEATING) enabled &= field[PANEL_HM_MODE].value == 3 || field[PANEL_HM_MODE].value == 4;
+            if (action == PANEL_CV_SHIFT) enabled &= state.curve_correction.known &&
+                field[PANEL_HM_ZONE_SENSOR].known && field[PANEL_HM_ZONE_SENSOR].value == 0 &&
+                state.curve_correction.value + cv_buttons[i].value >= -5 &&
+                state.curve_correction.value + cv_buttons[i].value <= 5;
+            if (enabled) lv_obj_remove_state(cv_buttons[i].button, LV_STATE_DISABLED);
+            else lv_obj_add_state(cv_buttons[i].button, LV_STATE_DISABLED);
+            lv_obj_set_style_opa(cv_buttons[i].button, enabled ? LV_OPA_COVER : LV_OPA_40, 0);
+            bool active = action != PANEL_CV_SHIFT && field[parameter].known && field[parameter].value == cv_buttons[i].value;
+            lv_obj_set_style_bg_color(cv_buttons[i].button, lv_color_hex(active ? 0x4A3F37 : BORDER), 0);
+        }
     }
     format_reading(text, sizeof(text), field[PANEL_HM_OUTDOOR_TEMP], " °C", 1);
     set_text(metric_values[0], text);
@@ -778,8 +857,8 @@ static void screen_deleted(lv_event_t *event)
 {
     (void)event;
     if (refresh_timer) { lv_timer_delete(refresh_timer); refresh_timer = NULL; }
-    cv_overlay = cv_current = cv_reading = cv_unit = cv_arc = NULL;
-    cv_target_label = cv_message = cv_confirm = NULL;
+    cv_overlay = cv_message = cv_command_message = NULL;
+    memset(&expanded_cv, 0, sizeof(expanded_cv));
     settings_overlay = NULL;
     settings_confirm = NULL;
     settings_host = settings_message = settings_keyboard = settings_sensor = settings_target = NULL;
@@ -792,8 +871,8 @@ void panel_gui_start(void)
     if (refresh_timer) { lv_timer_delete(refresh_timer); refresh_timer = NULL; }
     screen_size = lv_display_get_horizontal_resolution(lv_display_get_default());
     compact = screen_size < 600;
-    cv_overlay = cv_current = cv_reading = cv_unit = cv_arc = NULL;
-    cv_target_label = cv_message = cv_confirm = NULL;
+    cv_overlay = cv_message = cv_command_message = NULL;
+    memset(&expanded_cv, 0, sizeof(expanded_cv));
     settings_overlay = NULL;
     settings_confirm = NULL;
     settings_host = settings_message = settings_keyboard = settings_sensor = settings_target = NULL;
@@ -826,8 +905,8 @@ void panel_gui_start(void)
     fault_label = label(screen, "", 32, 104, small_font(), 0xF18B86);
     compressor_label = label(screen, "Compressor -- Hz", 32, 130, small_font(), MUTED);
     power_label = label(screen, "In -- W / Out -- W", 370, 130, small_font(), MUTED);
-    thermostat(screen, 32, false);
-    thermostat(screen, 370, true);
+    thermostat(screen, 32, 178, false, &thermostats[0], true);
+    thermostat(screen, 370, 178, true, &thermostats[1], true);
 
     lv_obj_t *readings = box(screen, 32, 574, 656, 82, CARD, 20);
     const char *names[] = {"OUTDOOR", "WATER FLOW", "COP"};

@@ -21,6 +21,7 @@ typedef enum {
     PANEL_HM_WATER_PRESSURE, PANEL_HM_CONTROLLER_TEMP,
     PANEL_HM_HEATING_MODE, PANEL_HM_ZONE_REQUEST,
     PANEL_HM_ZONE_SENSOR,
+    PANEL_HM_HEATING_CONTROL, PANEL_HM_QUIET, PANEL_HM_POWERFUL,
     PANEL_HM_FIELD_COUNT,
 } panel_hm_field_t;
 
@@ -79,6 +80,9 @@ typedef struct {
 typedef struct {
     panel_hm_status_t status;
     panel_hm_status_t mqtt_status, http_status;
+    /* MQTT command lifetime: configure, explicit Offline or broker loss.
+     * Repeated Online and HTTP resets do not change this generation. */
+    uint64_t mqtt_generation;
     panel_hm_reading_t fields[PANEL_HM_FIELD_COUNT];
     panel_hm_counter_reading_t counters[PANEL_HM_COUNTER_COUNT];
     panel_hm_power_source_t power_source;
@@ -120,3 +124,9 @@ bool panel_target_topic_valid(const char *topic);
 bool panel_target_select(const char *topic);
 void panel_target_snapshot(panel_room_snapshot_t *snapshot);
 void panel_target_local(int tenths);
+
+/* Only incoming MQTT feedback can confirm a command, never cached HTTP data. */
+uint64_t panel_heishamon_mqtt_revision(panel_hm_field_t field, int expected, bool *matches);
+
+/* Configured local command topic; no broker/proxy address belongs in the model. */
+bool panel_heishamon_command_topic(const char *command, char *topic, size_t capacity);

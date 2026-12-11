@@ -73,3 +73,17 @@ if(APPLE)
 else()
     target_link_options(aquarea_mosquitto INTERFACE -Wl,--gc-sections)
 endif()
+
+# Expose upstream broker publishing and replace the port's empty tick callback.
+# Publish is invoked on the broker thread; upstream sources remain untouched.
+target_sources(aquarea_mosquitto PRIVATE
+    "${desktop_mosquitto_SOURCE_DIR}/mosquitto/src/plugin_public.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../main/panel_mqtt_tick.c")
+target_include_directories(aquarea_mosquitto PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../../main")
+set_property(SOURCE "${desktop_mosquitto_SOURCE_DIR}/port/callbacks.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS plugin__handle_tick=aquarea_unused_plugin_tick)
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../../main/panel_mqtt_tick.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS __wrap_plugin__handle_tick=plugin__handle_tick)
+# The port already supplies this public accessor; retain that definition.
+set_property(SOURCE "${desktop_mosquitto_SOURCE_DIR}/mosquitto/src/plugin_public.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS mosquitto_client_username=aquarea_unused_plugin_username)

@@ -46,7 +46,7 @@ target_link_libraries(aquarea_settings PUBLIC aquarea_cjson CURL::libcurl Thread
 target_compile_options(aquarea_settings PRIVATE -Wall -Wextra -Werror)
 
 add_executable(aquarea_panel_desktop main.c panel_mqtt_desktop.c
-    ../../main/panel_gui.c ../../main/panel_mqtt_broker.c ../../main/panel_heishamon.c)
+    ../../main/panel_control.c ../../main/panel_gui.c ../../main/panel_mqtt_broker.c ../../main/panel_heishamon.c)
 target_include_directories(aquarea_panel_desktop PRIVATE ../../main)
 target_link_libraries(aquarea_panel_desktop PRIVATE lvgl::lvgl aquarea_mosquitto aquarea_settings)
 target_compile_definitions(aquarea_panel_desktop PRIVATE PANEL_MQTT_PORT=1884)

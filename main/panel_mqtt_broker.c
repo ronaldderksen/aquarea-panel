@@ -4,6 +4,8 @@
 #include "panel_mqtt_broker.h"
 #include "panel_heishamon.h"
 #include "panel_time.h"
+#include "panel_control.h"
+#include "panel_mqtt_tick.h"
 #include "mosq_broker.h"
 #include <stdio.h>
 #ifdef ESP_PLATFORM
@@ -79,7 +81,10 @@ int panel_mqtt_broker_run(void)
         .handle_connect_cb = client_connected,
         .handle_message_cb = received_message,
     };
+    panel_mqtt_set_tick(panel_control_broker_tick);
     int result = mosq_broker_run(&config);
+    panel_mqtt_set_tick(NULL);
+    panel_control_broker_stopped();
     panel_heishamon_transport_lost();
     return result;
 }
@@ -87,4 +92,19 @@ int panel_mqtt_broker_run(void)
 void panel_mqtt_broker_stop(void)
 {
     mosq_broker_stop();
+}
+
+bool panel_mqtt_broker_publish_command(const char *topic, const char *payload)
+{
+    bool success = panel_mqtt_publish(topic, payload);
+    char escaped_topic[4 * TOPIC_LOG_LIMIT + 1], escaped_payload[4 * PAYLOAD_LOG_LIMIT + 1];
+    size_t topic_length = limited_length(topic, TOPIC_LOG_LIMIT);
+    size_t payload_length = limited_length(payload, PAYLOAD_LOG_LIMIT);
+    escape(topic, topic_length, TOPIC_LOG_LIMIT, escaped_topic);
+    escape(payload, payload_length, PAYLOAD_LOG_LIMIT, escaped_payload);
+    MQTT_LOG("COMMAND topic=\"%s\" payload=\"%s\" qos=0 retain=0 result=%s%s%s",
+             escaped_topic, escaped_payload, success ? "queued" : "failed",
+             topic_length > TOPIC_LOG_LIMIT ? " [topic truncated]" : "",
+             payload_length > PAYLOAD_LOG_LIMIT ? " [payload truncated]" : "");
+    return success;
 }
