@@ -9,6 +9,7 @@
 #include "panel_heishamon.h"
 #include "panel_time.h"
 #include "panel_settings.h"
+#include "panel_control.h"
 
 /* GUI tests do not run a broker or send pump commands. */
 bool panel_mqtt_broker_publish_command(const char *topic, const char *payload)
@@ -16,6 +17,12 @@ bool panel_mqtt_broker_publish_command(const char *topic, const char *payload)
     (void)topic; (void)payload;
     assert(!"GUI test must not publish pump commands");
     return false;
+}
+
+bool panel_mqtt_broker_publish_target(const char *topic, int tenths)
+{
+    (void)topic; (void)tenths;
+    return true; /* Isolated GUI probe: no actual MQTT connection. */
 }
 
 static lv_obj_t *find_text(lv_obj_t *root, const char *text)
@@ -404,7 +411,7 @@ int main(int argc, char **argv)
     assert(panel_heishamon_receive("thermostat/bedroom/target_temperature", "18", 2, panel_now_ms()));
     gear = lv_obj_get_parent(find_text(screen, LV_SYMBOL_SETTINGS));
     lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
-    overlay = lv_obj_get_parent(find_text(screen, "Room target listen topic"));
+    overlay = lv_obj_get_parent(find_text(screen, "Room target topic"));
     lv_obj_t *listen_dropdown = NULL;
     for (uint32_t i = 0; i < lv_obj_get_child_count(overlay); ++i) {
         lv_obj_t *child = lv_obj_get_child(overlay, i);
@@ -448,6 +455,51 @@ int main(int argc, char **argv)
     assert(panel_heishamon_receive(listen, "25", 2, panel_now_ms()));
     refresh();
     assert(find_text(screen, "23.0 °C") && !find_text(screen, "25.0 °C"));
+    // A valid automatic setup is visible; manual CV switches cannot fight it.
+    receive("LWT", "Online");
+    receive("main/Operating_Mode_State", "4");
+    receive("main/Heatpump_State", "1");
+    receive("main/Defrosting_State", "0");
+    receive("main/Error", "No error");
+    assert(panel_room_select("sensors/automatic/temperature"));
+    assert(panel_heishamon_receive("sensors/automatic/temperature", "19", 2, panel_now_ms()));
+    assert(panel_settings_save_room_target(190));
+    panel_control_broker_tick(); // Equality: the publish stub must never be reached.
+    refresh();
+    assert(find_text(screen, "Room target / Auto"));
+    click_text(screen, "CV");
+    expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
+    assert(find_text(expanded, "Space heating / Auto"));
+    lv_obj_t *heating_card = lv_obj_get_parent(find_text(expanded, "Space heating / Auto"));
+    unsigned heating_buttons = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(heating_card); ++i) {
+        lv_obj_t *child = lv_obj_get_child(heating_card, i);
+        if (lv_obj_check_type(child, &lv_obj_class) && (find_text(child, "On") || find_text(child, "Off"))) {
+            assert(lv_obj_has_state(child, LV_STATE_DISABLED));
+            ++heating_buttons;
+        }
+    }
+    assert(heating_buttons == 2);
+    assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+")), LV_STATE_DISABLED));
+    if (settings_screenshot && *settings_screenshot) {
+        char automatic_path[512];
+        snprintf(automatic_path, sizeof(automatic_path), "%s.auto.bmp", settings_screenshot);
+        screenshot(display, automatic_path);
+    }
+    receive("main/Z1_Sensor_Settings", "0");
+    receive("main/Heating_Mode", "0");
+    receive("main/Z1_Heat_Request_Temp", "-4");
+    refresh();
+    click_text(expanded, "+1 K");
+    assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+1 K")), LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "-1 K")), LV_STATE_DISABLED));
+    click_text(expanded, "+1 K");
+    assert(find_text(expanded, "-4 K / set -2 K"));
+    for (int i = 0; i < 7; ++i) click_text(expanded, "+1 K");
+    assert(find_text(expanded, "-4 K / set +5 K"));
+    assert(lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+1 K")), LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "-1 K")), LV_STATE_DISABLED));
+    panel_control_broker_stopped();
     lv_deinit();
     SDL_Quit();
     puts("Live GUI readings, settings, fault, and offline updates passed.");

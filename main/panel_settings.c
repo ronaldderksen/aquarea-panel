@@ -80,6 +80,7 @@ void panel_settings_init(void)
         else target = target * 10 + target_text[i] - '0';
     }
     target_valid &= target >= PANEL_ROOM_TARGET_MIN && target <= PANEL_ROOM_TARGET_MAX;
+    panel_target_restore_local(target, target_valid);
     char listen[PANEL_ROOM_TOPIC_MAX + 1] = "";
     bool listen_loaded = panel_settings_listen_load(listen, sizeof(listen));
     panel_target_select(listen_loaded && (!*listen || panel_target_topic_valid(listen)) ? listen : "");

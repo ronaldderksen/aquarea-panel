@@ -26,11 +26,11 @@ bool panel_settings_normalize_host(const char *input, char *output, size_t capac
 /* Empty topic disables the external room temperature. */
 bool panel_settings_save_room_sensor(const char *topic);
 
-/* Local preference only; no pump command. Integer tenths, 5 to 35 °C. */
+/* Saved room target for automatic CV control. Integer tenths, 5 to 35 °C. */
 #define PANEL_ROOM_TARGET_MIN 50
 #define PANEL_ROOM_TARGET_MAX 350
 #define PANEL_ROOM_TARGET_STEP 5
 bool panel_settings_save_room_target(int tenths);
 
-/* Empty disables receiving an external room target. */
+/* Empty keeps the room target local; otherwise receive and publish on this topic. */
 bool panel_settings_save_target_topic(const char *topic);

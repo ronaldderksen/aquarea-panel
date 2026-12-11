@@ -1,5 +1,13 @@
 # Aquarea Panel — development guidelines
 
+## Code review follow-up — December 11, 2026
+
+- Removed the unused thermostat interaction option, redundant room snapshots,
+  and the GUI's cached target integer. Target edits read the shared effective
+  target directly, preserving MQTT selection and None/local-save semantics.
+- Desktop application and adapter sources passed Clang static analysis. Host
+  model, settings, control, GUI and broker tests do not validate physical boards.
+
 ## Saved HeishaMon address — December 10, 2026
 
 - The home screen has two independent connection indicators: `MQTT connected`
@@ -842,3 +850,87 @@ Confirmed in two full-data publications:
   and documented remaining retained-command replay and MQTT 3 fallback risks.
   The normal distinct MQTT 5 topology passed routing tests, including both
   destinations together. Do not infer this validates arbitrary proxy topology.
+
+
+## Automatic room-temperature control — December 11, 2026
+
+- The latest user instruction supersedes the local-target-only / no automatic
+  control limitation: above the effective room target request Space heating Off
+  (SetOperationMode=3, DHW-only); below request On (4, Heat+DHW). Equality holds
+  the present state. No additional temperature hysteresis or delay was requested.
+  The user deferred the tank-reheating side effect of mode changes; preserve it
+  rather than adding an unverified workaround or changing tank settings.
+- The selected external room sensor and the exact same effective target shown
+  by the GUI feed a compact atomic model snapshot. Restore the saved local target
+  into that model on settings load without overriding a selected MQTT target.
+  MQTT target feedback and local edits retain their previous precedence. Only
+  the local target preference is persisted, never temperatures or control history.
+- The existing broker thread evaluates automatic demand. Require valid room and
+  target, fresh MQTT connectivity, a known mode 3/4, known pump power On, known
+  non-defrost state and no reported fault. Missing/invalid inputs suspend control;
+  the existing explicit no-expiry policy for room sensors remains unchanged.
+- Permit one attempt per above/below demand, target/sensor configuration and
+  MQTT generation. Feedback or repeated same-side readings never retransmit an
+  attempted request after failure. Equality holds the current state. If current
+  mode already matches the demand, emit nothing; later mode feedback may reveal
+  that the still-unattempted demand needs its first correction. Serialize pending
+  requests and apply changed demand only after confirmation/cancellation/timeout.
+- Manual CV On/Off buttons are disabled while automatic control has valid
+  operating conditions, with Auto shown in both CV views. Target +/- and other
+  supported controls remain available. Broker shutdown and actual Offline still
+  cancel requests; repeated Online and HTTP reset do not. New valid state after
+  reconnection may generate a fresh demand request; no old command is replayed.
+- Tests cover strict comparison/equality, saved and MQTT targets, invalid input,
+  pump-off/defrost/fault/unsupported-mode guards, no repeated attempts, and room
+  changes during pending requests, using only an isolated local broker. Model,
+  settings and both-size GUI tests cover effective target parity and Auto UI.
+  Do not build firmware, restart the user's app or send live pump commands unless
+  requested. This feature has no physical-board or real-pump validation yet.
+
+
+## Curve-shift edits during requests — December 11, 2026
+
+- Curve +/- remains usable while a request is pending, subject to valid water/
+  weather-compensation feedback and the documented -5/+5 K bounds. Snapshot
+  curve_target exposes the last requested editor value; relative clicks are
+  accumulated atomically against it rather than stale received feedback.
+- Keep one latest pending curve edit in RAM. The first idle edit queues normally;
+  subsequent edits settle for 400 ms. Send the final value once, including when
+  it equals older received feedback or the user returns to the initial value.
+  A settled curve edit supersedes an older pending curve request, and only newer
+  matching feedback can confirm the final request. Other commands finish before
+  the buffered final curve value is queued. Every follow-up requires a new user
+  edit; feedback alone never creates repeat commands.
+- UI shows the received curve and `set` target separately. Old/intermediate
+  feedback cannot overwrite the editor or confirm the final value. Bounds use
+  the editor value, so only the relevant boundary button becomes disabled.
+- Broker stop, MQTT generation changes and unsupported control modes discard
+  pending edits. Never persist or replay the buffer after reconnection.
+- The isolated real-broker test covers accumulated bursts, late feedback, final
+  superseding without prior confirmation, returning to the original value,
+  buffering during another action, bounds and Offline cancellation. Both-size
+  GUI tests cover enabled buttons while busy and requested-value rendering.
+
+
+## Shared room target topic — December 11, 2026
+
+- Settings now labels the field Room target topic, dropping Listen. Preserve
+  existing target_topic NVS and desktop .listen storage for compatibility.
+- Successful local room-target saves stage one latest outbound state value on
+  the selected thermostat/+/target_temperature topic. None keeps edits local.
+  The existing broker thread consumes it and publishes decimal Celsius with
+  QoS 0 and retain=true. Pump command publication remains retain=false.
+- The model owns the pending local edit and updates its target discovery value.
+  Incoming target publications never stage outbound state, and a newer incoming
+  selected value cancels an unsent local edit. Topic changes and broker loss
+  discard pending publications. Startup loads and choosing a topic do not publish.
+  Latest incoming/local values retain their established precedence; no history
+  or additional persistent values are added. Retained state lives in broker RAM.
+- homey-graphs returns thermostat/+/target_temperature from both panel bridges.
+  Per-destination TARGETS flags default to the corresponding COMMANDS flag, with
+  an explicit override available. The panel still only knows its local broker.
+- Model and real local-broker tests cover local publication, decimal precision,
+  retained replay for new subscribers, coalescing, topic changes, incoming-value
+  precedence, Offline cleanup and absence of MQTT echoes. Proxy tests cover both
+  panel targets and propagation to the central broker without a loop. Existing
+  services are not restarted automatically.

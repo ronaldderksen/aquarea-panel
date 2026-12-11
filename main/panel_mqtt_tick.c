@@ -18,13 +18,23 @@ void __wrap_plugin__handle_tick(void)
 #include <stdlib.h>
 #include <string.h>
 
-bool panel_mqtt_publish(const char *topic, const char *payload)
+static bool publish(const char *topic, const char *payload, bool retain)
 {
     size_t length = strlen(payload);
     char *copy = malloc(length + 1);
     if (!copy) return false;
     memcpy(copy, payload, length + 1);
-    int result = mosquitto_broker_publish(NULL, topic, (int)length, copy, 0, false, NULL);
+    int result = mosquitto_broker_publish(NULL, topic, (int)length, copy, 0, retain, NULL);
     if (result != 0) free(copy);
     return result == 0;
+}
+
+bool panel_mqtt_publish(const char *topic, const char *payload)
+{
+    return publish(topic, payload, false);
+}
+
+bool panel_mqtt_publish_target(const char *topic, const char *payload)
+{
+    return publish(topic, payload, true);
 }

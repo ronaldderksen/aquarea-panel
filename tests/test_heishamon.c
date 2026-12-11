@@ -427,10 +427,87 @@ static void test_target_topics(void)
     assert(panel_target_select(""));
 }
 
+static void test_room_control_input(void)
+{
+    panel_room_control_input_t input;
+    panel_room_select("");
+    panel_target_select("");
+    panel_target_restore_local(0, false);
+    panel_room_control_input(&input);
+    assert(!input.temperature.known && !input.target.known);
+    panel_target_restore_local(205, true);
+    panel_room_select("sensors/control/temperature");
+    panel_heishamon_receive("sensors/control/temperature", "20.6", 4, 200);
+    panel_room_control_input(&input);
+    assert(input.temperature.known && input.temperature.value > input.target.value);
+    assert(input.target.known && input.target.value == 20.5f);
+    uint64_t configuration = input.configuration_revision;
+    panel_heishamon_receive("sensors/control/temperature", "19.9", 4, 201);
+    panel_room_control_input(&input);
+    assert(input.configuration_revision == configuration); // Same sensor; demand may change.
+    panel_target_select("thermostat/control/target_temperature");
+    panel_room_control_input(&input);
+    assert(!input.target.known); // No fallback from an unknown selected target.
+    panel_heishamon_receive("thermostat/control/target_temperature", "21", 2, 202);
+    panel_room_control_input(&input);
+    assert(input.target.known && input.target.value == 21);
+    panel_target_restore_local(190, true);
+    panel_room_control_input(&input);
+    assert(input.target.value == 21); // Loading preferences cannot replace MQTT feedback.
+    panel_target_local(195);
+    panel_room_control_input(&input);
+    assert(input.target.value == 19.5f);
+    panel_heishamon_receive("thermostat/control/target_temperature", "bad", 3, 203);
+    panel_room_control_input(&input);
+    assert(!input.target.known);
+    panel_target_select("");
+    panel_room_control_input(&input);
+    assert(input.target.known && input.target.value == 19.5f);
+    panel_room_select("");
+    panel_room_control_input(&input);
+    assert(!input.temperature.known);
+    panel_target_restore_local(0, false);
+}
+
+static void test_target_publication(void)
+{
+    const char *selected = "thermostat/publication/target_temperature";
+    char topic[PANEL_ROOM_TOPIC_MAX + 1];
+    int tenths;
+    panel_target_select(selected);
+    panel_target_restore_local(200, true);
+    assert(!panel_target_take_publication(topic, sizeof(topic), &tenths));
+    panel_heishamon_receive(selected, "21", 2, 1000);
+    assert(!panel_target_take_publication(topic, sizeof(topic), &tenths));
+    panel_target_local(215);
+    panel_target_local(220);
+    assert(panel_target_take_publication(topic, sizeof(topic), &tenths));
+    assert(!strcmp(topic, selected) && tenths == 220);
+    assert(!panel_target_take_publication(topic, sizeof(topic), &tenths));
+    panel_target_select("");
+    panel_target_select(selected);
+    panel_room_snapshot_t state;
+    panel_target_snapshot(&state);
+    assert(state.temperature.known && state.temperature.value == 22);
+    panel_target_local(225);
+    panel_heishamon_receive(selected, "23", 2, 1001);
+    assert(!panel_target_take_publication(topic, sizeof(topic), &tenths));
+    panel_target_local(235);
+    panel_target_select("thermostat/other/target_temperature");
+    assert(!panel_target_take_publication(topic, sizeof(topic), &tenths));
+    panel_target_select(selected);
+    panel_target_local(245);
+    panel_heishamon_transport_lost();
+    assert(!panel_target_take_publication(topic, sizeof(topic), &tenths));
+    panel_target_select("");
+    panel_target_local(250);
+    assert(!panel_target_take_publication(topic, sizeof(topic), &tenths));
+}
+
 int main(void)
 {
     test_validation(); test_freshness(); test_cop(); test_counters_and_sensors(); test_real_power_profile();
-    test_http_recovery(); test_http_missing_availability_race(); test_http_power_cycle_race(); test_independent_connections(); test_concurrent(); test_room_sensors(); test_target_topics();
+    test_http_recovery(); test_http_missing_availability_race(); test_http_power_cycle_race(); test_independent_connections(); test_concurrent(); test_room_sensors(); test_target_topics(); test_room_control_input(); test_target_publication();
     puts("HeishaMon parsing, expiry, COP, HTTP recovery, and concurrent access passed.");
     return 0;
 }

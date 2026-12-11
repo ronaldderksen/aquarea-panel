@@ -274,9 +274,31 @@ water target and other pump readings are available in **Heat pump details**.
 Heating, DHW, standby, defrost and reported faults follow received feedback.
 
 Tap **CV** for a full-screen layout with live room temperature, room target and
-all heating controls visible together, without scrolling. Room target +/- changes the panel's local preference
-immediately; it does not regulate the heat pump. A selected room-target listen
-topic can supply new target values.
+all heating controls visible together, without scrolling. Room target +/- applies
+and saves changes immediately. **Room target topic** selects a shared MQTT topic:
+the panel receives values there and publishes local +/- edits back to that same
+topic. Publications use decimal Celsius, QoS 0 and retain enabled so subscribers
+can obtain the latest target. Received values never trigger an echo publication.
+With None selected, changes remain local. Selecting a topic or loading saved
+preferences does not publish an initial value; only explicit local target edits
+publish. Incoming target values remain in RAM and can replace a local edit.
+
+With a selected, valid room sensor and a valid target, the panel controls space
+heating automatically: above the target selects DHW-only, below selects Heat+DHW.
+Exact equality keeps the present state; no extra temperature deadband is added.
+The UI shows **Auto** and disables the manual space-heating buttons while the
+room controller has valid operating conditions. Target +/- remains available.
+The pump must be on, have fresh MQTT connectivity and a known supported mode,
+and report no active defrost or known fault. Missing or invalid room/target data
+suspends automatic commands. Existing room-sensor readings still have no expiry.
+
+Each demand change or room configuration change permits one automatic request;
+unchanged readings and confirmation failures do not cause repeated commands.
+A pending request finishes or times out before a changed room demand is applied.
+The controller waits for valid readings after startup or reconnection. It never
+sends a heat-pump power-on command or changes cooling/auto operating modes.
+Switching Heat+DHW and DHW-only may start a tank cycle on the heat pump even
+above its ordinary reheat threshold; that behavior is not worked around here.
 
 Pump controls use Panasonic names: **Comfort**, **Efficiency**, **Powerful**
 (Off, 30, 60 or 90 minutes) and **Quiet** (Off, Level 1, 2 or 3).
@@ -284,6 +306,14 @@ Pump controls use Panasonic names: **Comfort**, **Efficiency**, **Powerful**
 operation; it is unavailable in other operating modes. **Curve shift** is
 available from -5 to +5 K with confirmed water control and weather compensation.
 Unavailable or unknown settings have disabled controls.
+Curve-shift +/- stays available during pending requests, within the -5 to +5 K
+bounds. Rapid clicks accumulate from the last chosen value. The first change is
+sent immediately; further edits are combined and the final value is sent after
+400 ms without another click. A newer final curve request replaces an older
+curve request awaiting feedback; edits during other commands wait for their
+completion. The display shows received correction and `set` correction separately
+until the final value is confirmed. Connection loss cancels buffered edits.
+
 
 Connect HeishaMon's MQTT publications and command subscription to the panel's
 built-in broker before using pump controls. Each button publishes one command
@@ -292,8 +322,9 @@ needs no proxy configuration or external broker address. The saved HTTP address
 is only used for the existing measurement refresh, not for commands.
 The panel waits for newer matching MQTT feedback before reporting confirmation.
 Failed or unconfirmed requests are never retried automatically.
-No pump commands are sent on startup, reconnect or Reload. Hardware acceptance
-of these controls still needs validation on the actual installation.
+Startup, reconnect and Reload do not replay old commands. Automatic room control
+can issue a new request once its current inputs and pump status are valid.
+Hardware acceptance of these controls still needs validation on the installation.
 
 Use the same topic prefix on HeishaMon and the panel. Firmware settings are under
 **Aquarea Panel > HeishaMon MQTT topic prefix** and **HeishaMon value expiry** in

@@ -136,6 +136,12 @@ static bool number(const char *text, float minimum, float maximum, bool integer,
 }
 
 static panel_room_snapshot_t room_model, target_model;
+static panel_hm_reading_t local_room_target;
+static uint64_t room_control_revision;
+static struct {
+    bool pending;
+    int tenths;
+} target_publication;
 
 static bool external_topic_valid(const char *topic, const char *root, const char *suffix)
 {
@@ -165,6 +171,8 @@ static bool external_select(panel_room_snapshot_t *model, const char *topic, boo
     if (!topic || (*topic && !(target ? panel_target_topic_valid(topic) : panel_room_topic_valid(topic)))) return false;
     pthread_mutex_lock(&mutex);
     if (strcmp(model->selected, topic)) {
+        if (target) target_publication.pending = false;
+        ++room_control_revision;
         strcpy(model->selected, topic);
         memset(&model->temperature, 0, sizeof(model->temperature));
         for (size_t i = 0; i < model->count; ++i)
@@ -193,7 +201,12 @@ static bool external_receive_locked(panel_room_snapshot_t *model, const char *to
         }
     }
     panel_hm_reading_t reading = {.known = valid, .value = value, .updated_ms = now};
-    if (!strcmp(model->selected, topic)) model->temperature = reading;
+    if (!strcmp(model->selected, topic)) {
+        if (target) target_publication.pending = false;
+        if (target && (model->temperature.known != valid ||
+            (valid && model->temperature.value != value))) ++room_control_revision;
+        model->temperature = reading;
+    }
     size_t index = 0;
     while (index < model->count && strcmp(model->sensors[index].topic, topic)) ++index;
     /* Invalid new publications do not fill the discovery list. */
@@ -229,7 +242,55 @@ void panel_target_local(int tenths)
 {
     if (tenths < 50 || tenths > 350) return;
     pthread_mutex_lock(&mutex);
-    target_model.temperature = (panel_hm_reading_t){.known = true, .value = tenths / 10.0f};
+    local_room_target = (panel_hm_reading_t){.known = true, .value = tenths / 10.0f};
+    target_model.temperature = local_room_target;
+    target_publication.pending = *target_model.selected != 0;
+    target_publication.tenths = tenths;
+    if (*target_model.selected) {
+        size_t index = 0;
+        while (index < target_model.count && strcmp(target_model.sensors[index].topic, target_model.selected)) ++index;
+        if (index == target_model.count && index < PANEL_ROOM_SENSOR_MAX) {
+            strcpy(target_model.sensors[index].topic, target_model.selected);
+            ++target_model.count;
+        }
+        if (index < target_model.count) target_model.sensors[index].temperature = local_room_target;
+    }
+    ++room_control_revision;
+    pthread_mutex_unlock(&mutex);
+}
+
+bool panel_target_take_publication(char *topic, size_t capacity, int *tenths)
+{
+    if (!topic || !capacity || !tenths) return false;
+    pthread_mutex_lock(&mutex);
+    bool ready = target_publication.pending && *target_model.selected &&
+                 strlen(target_model.selected) < capacity;
+    if (ready) {
+        strcpy(topic, target_model.selected);
+        *tenths = target_publication.tenths;
+        target_publication.pending = false;
+    }
+    pthread_mutex_unlock(&mutex);
+    return ready;
+}
+
+void panel_target_restore_local(int tenths, bool known)
+{
+    known &= tenths >= 50 && tenths <= 350;
+    pthread_mutex_lock(&mutex);
+    panel_hm_reading_t restored = {.known = known, .value = known ? tenths / 10.0f : 0};
+    if (restored.known != local_room_target.known || restored.value != local_room_target.value)
+        ++room_control_revision;
+    local_room_target = restored;
+    pthread_mutex_unlock(&mutex);
+}
+
+void panel_room_control_input(panel_room_control_input_t *input)
+{
+    pthread_mutex_lock(&mutex);
+    input->temperature = room_model.temperature;
+    input->target = *target_model.selected ? target_model.temperature : local_room_target;
+    input->configuration_revision = room_control_revision;
     pthread_mutex_unlock(&mutex);
 }
 
@@ -510,6 +571,7 @@ done:
 void panel_heishamon_transport_lost(void)
 {
     if (pthread_mutex_lock(&mutex) != 0) return;
+    target_publication.pending = false;
     room_model.temperature.known = target_model.temperature.known = false;
     for (size_t i = 0; i < room_model.count; ++i) room_model.sensors[i].temperature.known = false;
     for (size_t i = 0; i < target_model.count; ++i) target_model.sensors[i].temperature.known = false;

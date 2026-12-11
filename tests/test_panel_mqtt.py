@@ -117,6 +117,9 @@ int mosq_broker_run(struct mosq_broker_config *config) {
 }
 void mosq_broker_stop(void) {}
 void panel_mqtt_set_tick(void (*callback)(void)) { (void)callback; }
+bool panel_mqtt_publish_target(const char *topic, const char *payload) {
+    (void)topic; (void)payload; return false;
+}
 bool panel_mqtt_publish(const char *topic, const char *payload) {
     (void)topic; (void)payload; return false;
 }

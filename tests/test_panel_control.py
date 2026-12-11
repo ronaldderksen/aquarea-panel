@@ -42,15 +42,23 @@ int main(void) {
         bool ok = true;
         if (sscanf(line, "request %d %d", &action, &value) == 2)
             ok = panel_control_request((panel_cv_action_t)action, value);
+        if (sscanf(line, "curve %d", &value) == 1) ok = panel_control_adjust_curve(value);
+        char topic[128];
+        if (sscanf(line, "room %127s", topic) == 1) ok = panel_room_select(topic);
+        if (sscanf(line, "listen %127s", topic) == 1) ok = panel_target_select(topic);
+        if (sscanf(line, "target %d", &value) == 1) panel_target_local(value);
+        if (sscanf(line, "restore %d", &value) == 1) panel_target_restore_local(value, true);
+        if (!strncmp(line, "unknown_target", 14)) panel_target_restore_local(0, false);
         if (!strncmp(line, "clear_http", 10)) panel_heishamon_clear_http();
         if (!strncmp(line, "stop", 4)) {
             panel_mqtt_broker_stop(); pthread_join(broker, NULL); broker = 0;
         }
         panel_cv_command_snapshot_t view;
         panel_control_snapshot(&view);
-        printf("CONTROL {\"ok\":%s,\"available\":%s,\"busy\":%s,\"message\":\"%s\"}\n",
+        printf("CONTROL {\"ok\":%s,\"available\":%s,\"busy\":%s,\"automatic\":%s,\"curve_pending\":%s,\"curve_target\":%d,\"message\":\"%s\"}\n",
             ok ? "true" : "false", view.available ? "true" : "false",
-            view.busy ? "true" : "false", view.message);
+            view.busy ? "true" : "false", view.room_control ? "true" : "false",
+            view.curve_pending ? "true" : "false", view.curve_target, view.message);
     }
     if (broker) { panel_mqtt_broker_stop(); pthread_join(broker, NULL); }
     return 0;
@@ -123,7 +131,7 @@ class ControlTest(unittest.TestCase):
             time.sleep(.025)
         self.fail(f"Timed out: {state}")
 
-    def connect(self, no_local=False):
+    def connect(self, no_local=False, topic="panel_test/commands/#"):
         connected, subscribed = threading.Event(), threading.Event()
         received = queue.Queue()
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
@@ -133,7 +141,7 @@ class ControlTest(unittest.TestCase):
         client.connect("127.0.0.1", self.port)
         client.loop_start(); self.clients.append(client)
         self.assertTrue(connected.wait(3))
-        client.subscribe("panel_test/commands/#", options=mqtt.SubscribeOptions(qos=0, noLocal=no_local))
+        client.subscribe(topic, options=mqtt.SubscribeOptions(qos=0, noLocal=no_local))
         self.assertTrue(subscribed.wait(3))
         return client, received
 
@@ -174,6 +182,188 @@ class ControlTest(unittest.TestCase):
         self.assertTrue(no_echo.empty(), "MQTT 5 No Local must suppress bridge echoes")
         self.command("stop")
         self.assertFalse(self.command("request 2 0")["ok"])
+
+    def room_temperature(self, value):
+        self.client.publish("sensors/test_room/temperature", value, qos=1).wait_for_publish(3)
+
+    def enable_room_control(self):
+        self.feedback("Heatpump_State", "1")
+        self.feedback("Defrosting_State", "0")
+        self.feedback("Error", "No error")
+        self.command("restore 200")
+        self.command("room sensors/test_room/temperature")
+        self.room_temperature("20")
+        self.wait(lambda state: state["automatic"])
+
+    def automatic_mode(self, mode):
+        message = self.messages.get(timeout=3)
+        self.assertEqual((message.topic, message.payload, message.qos, message.retain),
+                         ("panel_test/commands/SetOperationMode", str(mode).encode(), 0, False))
+        self.feedback("Operating_Mode_State", str(mode))
+        self.wait(lambda state: not state["busy"] and "Confirmed" in state["message"])
+
+    def assert_no_commands(self):
+        time.sleep(.15)
+        self.assertTrue(self.messages.empty())
+
+    def test_automatic_room_comparison_and_target_edits(self):
+        self.enable_room_control()
+        self.assert_no_commands()  # Equality keeps Heat + Tank.
+        self.room_temperature("20.1")
+        self.automatic_mode(3)
+        for temperature in ("20.1", "21", "20"):
+            self.room_temperature(temperature)
+            self.assert_no_commands()  # Same demand/equality cannot resend.
+        self.room_temperature("19.9")
+        self.automatic_mode(4)
+        self.command("target 195")
+        self.automatic_mode(3)
+        self.command("target 205")
+        self.automatic_mode(4)
+        self.assert_no_commands()
+
+    def test_automatic_mqtt_target_and_invalid_inputs(self):
+        self.enable_room_control()
+        self.command("listen thermostat/test_room/target_temperature")
+        self.assertFalse(self.command()["automatic"])
+        self.room_temperature("21")
+        self.assert_no_commands()  # No fallback to the saved target with a listen topic selected.
+        self.client.publish("thermostat/test_room/target_temperature", "20", qos=1).wait_for_publish(3)
+        self.automatic_mode(3)
+        self.client.publish("thermostat/test_room/target_temperature", "22", qos=1).wait_for_publish(3)
+        self.automatic_mode(4)
+        self.client.publish("thermostat/test_room/target_temperature", "bad", qos=1).wait_for_publish(3)
+        self.room_temperature("30")
+        self.assertFalse(self.command()["automatic"])
+        self.assert_no_commands()
+        self.room_temperature("bad")
+        self.client.publish("thermostat/test_room/target_temperature", "20", qos=1).wait_for_publish(3)
+        self.wait(lambda state: not state["automatic"])
+        self.assert_no_commands()
+
+    def test_room_change_waits_for_the_previous_command(self):
+        self.enable_room_control()
+        self.room_temperature("21")
+        message = self.messages.get(timeout=3)
+        self.assertEqual(message.payload, b"3")
+        self.room_temperature("19")
+        self.assert_no_commands()  # Do not send an opposite request while one is unconfirmed.
+        self.feedback("Operating_Mode_State", "3")
+        self.automatic_mode(4)
+        self.assert_no_commands()
+
+    def test_automatic_guards_and_no_retry_on_timeout(self):
+        self.enable_room_control()
+        for topic, value, restored in (("Heatpump_State", "0", "1"),
+                                      ("Defrosting_State", "1", "0"),
+                                      ("Error", "H72", "No error"),
+                                      ("Operating_Mode_State", "1", "4")):
+            self.feedback(topic, value)
+            self.room_temperature("21")
+            self.assertFalse(self.command()["automatic"])
+            self.assert_no_commands()
+            self.room_temperature("20")
+            self.feedback(topic, restored)
+        self.room_temperature("21")
+        message = self.messages.get(timeout=3)
+        self.assertEqual(message.payload, b"3")
+        self.wait(lambda state: not state["busy"] and "No fresh confirmation" in state["message"], timeout=17)
+        for temperature in ("21", "22", "23"):
+            self.room_temperature(temperature)
+            self.assert_no_commands()
+        self.room_temperature("19")  # Cross below (already Heat + Tank), then above again.
+        self.wait(lambda state: state["automatic"])
+        time.sleep(.15)
+        self.room_temperature("21")
+        self.automatic_mode(3)
+
+    def test_curve_burst_accumulates_and_sends_only_final_followup(self):
+        self.assertTrue(self.command("curve 1")["ok"])
+        first = self.messages.get(timeout=3)
+        self.assertEqual(first.payload, b"-3")
+        for expected in (-2, -1, 0):
+            state = self.command("curve 1")
+            self.assertTrue(state["ok"])
+            self.assertEqual(state["curve_target"], expected)
+            self.assertTrue(state["curve_pending"])
+        self.feedback("Z1_Heat_Request_Temp", "-3")
+        self.assertEqual(self.command()["curve_target"], 0)  # Earlier feedback cannot replace the edit.
+        final = self.messages.get(timeout=3)
+        self.assertEqual((final.topic, final.payload, final.qos, final.retain),
+                         ("panel_test/commands/SetZ1HeatRequestTemperature", b"0", 0, False))
+        self.assert_no_commands()
+        self.feedback("Z1_Heat_Request_Temp", "-2")
+        self.assertTrue(self.command()["busy"])  # Intermediate feedback cannot confirm the final request.
+        self.feedback("Z1_Heat_Request_Temp", "0")
+        self.wait(lambda state: not state["busy"] and "Confirmed" in state["message"])
+        self.assertFalse(self.command()["curve_pending"])
+        self.assert_no_commands()
+
+    def test_curve_final_supersedes_unconfirmed_and_can_return_to_received_value(self):
+        self.assertTrue(self.command("curve 1")["ok"])
+        self.assertEqual(self.messages.get(timeout=3).payload, b"-3")
+        self.assertTrue(self.command("curve -1")["ok"])
+        # Received feedback is still -4, but an earlier -3 write may already be in flight.
+        self.assertEqual(self.messages.get(timeout=3).payload, b"-4")
+        self.feedback("Z1_Heat_Request_Temp", "-3")
+        self.assertTrue(self.command()["busy"])
+        self.feedback("Z1_Heat_Request_Temp", "-4")
+        self.wait(lambda state: not state["busy"] and "Confirmed" in state["message"])
+        self.assert_no_commands()
+
+    def test_curve_edits_wait_behind_other_command_and_keep_bounds(self):
+        self.request(2, 1, "SetQuietMode")
+        for expected in range(-3, 6):
+            state = self.command("curve 1")
+            self.assertTrue(state["ok"])
+            self.assertEqual(state["curve_target"], expected)
+        self.assertFalse(self.command("curve 1")["ok"])
+        self.assert_no_commands()  # The quiet request remains in flight.
+        self.feedback("Quiet_Mode_Level", "1")
+        self.assertEqual(self.messages.get(timeout=3).payload, b"5")
+        self.feedback("Z1_Heat_Request_Temp", "5")
+        self.wait(lambda state: not state["busy"] and "Confirmed" in state["message"])
+        self.assertFalse(self.command("curve 1")["ok"])
+        self.assertTrue(self.command("curve -1")["ok"])
+        self.assertEqual(self.messages.get(timeout=3).payload, b"4")
+        self.feedback("Z1_Heat_Request_Temp", "4")
+        self.wait(lambda state: not state["busy"])
+
+    def test_curve_pending_does_not_replay_after_offline(self):
+        self.assertTrue(self.command("curve 1")["ok"])
+        self.assertEqual(self.messages.get(timeout=3).payload, b"-3")
+        self.assertTrue(self.command("curve 1")["ok"])
+        self.client.publish("panel_test/LWT", "Offline", qos=1).wait_for_publish(3)
+        self.wait(lambda state: not state["busy"])
+        self.client.publish("panel_test/LWT", "Online", qos=1).wait_for_publish(3)
+        for topic, value in (("Z1_Sensor_Settings", "0"), ("Heating_Mode", "0"), ("Z1_Heat_Request_Temp", "-3")):
+            self.feedback(topic, value)
+        self.assertFalse(self.command()["curve_pending"])
+        time.sleep(.5)
+        self.assert_no_commands()
+
+    def test_room_target_topic_is_published_locally_and_never_echoes_received_values(self):
+        topic = "thermostat/test_room/target_temperature"
+        _, updates = self.connect(topic=topic)
+        self.command("listen " + topic)
+        self.client.publish(topic, "21.6", qos=1, retain=True).wait_for_publish(3)
+        self.assertEqual(updates.get(timeout=3).payload, b"21.6")
+        time.sleep(.2)
+        self.assertTrue(updates.empty(), "Incoming room targets must never be republished")
+        self.command("target 221")
+        message = updates.get(timeout=3)
+        self.assertEqual((message.topic, message.payload, message.qos), (topic, b"22.1", 0))
+        time.sleep(.2)
+        self.assertTrue(updates.empty())
+        _, retained = self.connect(topic=topic)
+        message = retained.get(timeout=3)
+        self.assertEqual(message.payload, b"22.1")
+        self.assertTrue(message.retain)
+        self.client.publish(topic, "23", qos=1, retain=True).wait_for_publish(3)
+        self.assertEqual(updates.get(timeout=3).payload, b"23")
+        time.sleep(.2)
+        self.assertTrue(updates.empty())
+        self.assertTrue(self.messages.empty(), "Without a selected room sensor, state edits must not command the pump")
 
     def test_active_settings_do_not_republish_commands(self):
         for action, value in ((0, 0), (2, 0), (3, 0), (4, -4), (5, 4)):

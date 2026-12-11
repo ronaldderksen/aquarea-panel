@@ -108,3 +108,17 @@ bool panel_mqtt_broker_publish_command(const char *topic, const char *payload)
              payload_length > PAYLOAD_LOG_LIMIT ? " [payload truncated]" : "");
     return success;
 }
+
+bool panel_mqtt_broker_publish_target(const char *topic, int tenths)
+{
+    if (!panel_target_topic_valid(topic) || tenths < 50 || tenths > 350) return false;
+    char payload[16], escaped_topic[4 * TOPIC_LOG_LIMIT + 1];
+    snprintf(payload, sizeof(payload), "%d.%d", tenths / 10, tenths % 10);
+    bool success = panel_mqtt_publish_target(topic, payload);
+    size_t length = limited_length(topic, TOPIC_LOG_LIMIT);
+    escape(topic, length, TOPIC_LOG_LIMIT, escaped_topic);
+    MQTT_LOG("TARGET topic=\"%s\" payload=\"%s\" qos=0 retain=1 result=%s%s",
+             escaped_topic, payload, success ? "queued" : "failed",
+             length > TOPIC_LOG_LIMIT ? " [topic truncated]" : "");
+    return success;
+}
