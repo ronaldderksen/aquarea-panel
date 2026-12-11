@@ -96,3 +96,27 @@ bool panel_heishamon_configure(const char *prefix, uint64_t stale_ms);
 bool panel_heishamon_receive(const char *topic, const void *payload, size_t length, uint64_t now_ms);
 void panel_heishamon_snapshot(uint64_t now_ms, panel_hm_snapshot_t *snapshot);
 void panel_heishamon_transport_lost(void);
+
+/* External room sensors: one topic level, bounded latest values, no history.
+ * Values do not expire: publishers may report only temperature changes. */
+#define PANEL_ROOM_SENSOR_MAX 16
+#define PANEL_ROOM_TOPIC_MAX 127
+typedef struct {
+    char topic[PANEL_ROOM_TOPIC_MAX + 1];
+    panel_hm_reading_t temperature;
+} panel_room_sensor_t;
+typedef struct {
+    panel_room_sensor_t sensors[PANEL_ROOM_SENSOR_MAX];
+    size_t count;
+    char selected[PANEL_ROOM_TOPIC_MAX + 1];
+    panel_hm_reading_t temperature;
+} panel_room_snapshot_t;
+bool panel_room_topic_valid(const char *topic);
+bool panel_room_select(const char *topic);
+void panel_room_snapshot(uint64_t now_ms, panel_room_snapshot_t *snapshot);
+
+/* Incoming thermostat target discovery, independent of pump feedback. */
+bool panel_target_topic_valid(const char *topic);
+bool panel_target_select(const char *topic);
+void panel_target_snapshot(panel_room_snapshot_t *snapshot);
+void panel_target_local(int tenths);

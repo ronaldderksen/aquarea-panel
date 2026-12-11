@@ -100,6 +100,15 @@ int mosq_broker_run(struct mosq_broker_config *config) {
     panel_hm_snapshot_t state;
     panel_heishamon_snapshot(panel_now_ms(), &state);
     assert(state.fields[PANEL_HM_FLOW_TEMP].known && state.fields[PANEL_HM_FLOW_TEMP].value == 32);
+    assert(panel_room_select("sensors/living_room/temperature"));
+    config->handle_message_cb("homey", "sensors/living_room/temperature", "19.6", 4, 1, 1);
+    panel_room_snapshot_t room;
+    panel_room_snapshot(panel_now_ms(), &room);
+    assert(room.count == 1 && room.temperature.known && room.temperature.value > 19);
+    assert(panel_target_select("thermostat/living_room/target_temperature"));
+    config->handle_message_cb("homey", "thermostat/living_room/target_temperature", "21.6", 4, 1, 1);
+    panel_target_snapshot(&room);
+    assert(room.temperature.known && room.temperature.value > 21);
     char binary[] = {0, '\n', '"', '\\', (char)0xFF};
     config->handle_message_cb("test", "unrelated/binary", binary, sizeof(binary), 1, 0);
     char large[2048]; memset(large, 'x', sizeof(large));

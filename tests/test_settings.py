@@ -37,6 +37,9 @@ int main(void) {
         command[strcspn(command, "\n")] = 0;
         bool ok = true;
         if (!strcmp(command, "start")) ok = panel_settings_start();
+        else if (!strncmp(command, "listen ", 7)) ok = panel_settings_save_target_topic(command + 7);
+        else if (!strncmp(command, "target ", 7)) ok = panel_settings_save_room_target(atoi(command + 7));
+        else if (!strncmp(command, "room ", 5)) ok = panel_settings_save_room_sensor(command + 5);
         else if (!strncmp(command, "save ", 5)) ok = panel_settings_save_host(command + 5);
         else if (!strncmp(command, "mqtt ", 5)) {
             char *payload = strchr(command + 5, ' ');
@@ -58,7 +61,15 @@ int main(void) {
         panel_settings_snapshot(&state);
         cJSON *root = cJSON_CreateObject();
         cJSON_AddBoolToObject(root, "ok", ok);
+        panel_room_snapshot_t room;
+        panel_room_snapshot(panel_now_ms(), &room);
+        cJSON_AddStringToObject(root, "room_topic", room.selected);
+        panel_target_snapshot(&room);
+        cJSON_AddStringToObject(root, "listen_topic", room.selected);
+        cJSON_AddBoolToObject(root, "room_known", room.temperature.known);
         cJSON_AddStringToObject(root, "host", state.host);
+        cJSON_AddBoolToObject(root, "target_set", state.room_target_set);
+        cJSON_AddNumberToObject(root, "target", state.room_target_tenths);
         cJSON_AddStringToObject(root, "status", state.status);
         cJSON_AddBoolToObject(root, "loading", state.loading);
         cJSON_AddNumberToObject(root, "loaded_ms", (double)state.loaded_ms);
@@ -205,6 +216,51 @@ class SettingsTest(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         server.host = f"127.0.0.1:{server.server_port}"
         return server
+
+    def test_target_listen_topic(self):
+        probe = self.probe()
+        topic = "thermostat/living_room/target_temperature"
+        self.assertTrue(self.command(probe, "listen " + topic)["ok"])
+        self.assertEqual(self.command(self.probe())["listen_topic"], topic)
+        self.assertFalse(self.command(probe, "listen thermostat/+/target_temperature")["ok"])
+        self.assertEqual(self.command(probe)["listen_topic"], topic)
+        self.assertTrue(self.command(probe, "listen ")["ok"])
+        self.assertEqual(self.command(self.probe())["listen_topic"], "")
+        for data in (b"thermostat/a/target_temperature\x00junk", b"thermostat/a/target_temperature\nextra", b"x" * 500):
+            Path(str(self.path) + ".listen").write_bytes(b"aquarea-settings-v1\ntarget_topic=" + data + b"\n")
+            self.assertEqual(self.command(self.probe())["listen_topic"], "")
+
+    def test_local_room_target(self):
+        probe = self.probe()
+        self.assertFalse(self.command(probe)["target_set"])
+        self.assertTrue(self.command(probe, "target 205")["ok"])
+        state = self.command(self.probe())
+        self.assertTrue(state["target_set"])
+        self.assertEqual(state["target"], 205)
+        for value in (49, 351, -5, 2147483647):
+            self.assertFalse(self.command(probe, f"target {value}")["ok"])
+            self.assertEqual(self.command(probe)["target"], 205)
+        for data in (b"NaN", b"205.0", b"214748364799999", b"351", b"205\x00junk"):
+            Path(str(self.path) + ".target").write_bytes(b"aquarea-settings-v1\nroom_target=" + data + b"\n")
+            self.assertFalse(self.command(self.probe())["target_set"])
+
+    def test_room_sensor_persistence(self):
+        probe = self.probe()
+        topic = "sensors/living_room/temperature"
+        self.assertTrue(self.command(probe, "room " + topic)["ok"])
+        state = self.command(self.probe())
+        self.assertEqual(state["room_topic"], topic)
+        self.assertFalse(state["room_known"])
+        self.assertFalse(self.command(probe, "room sensors/+/temperature")["ok"])
+        self.assertEqual(self.command(probe)["room_topic"], topic)
+        self.assertTrue(self.command(probe, "room ")["ok"])
+        self.assertEqual(self.command(self.probe())["room_topic"], "")
+        room_path = Path(str(self.path) + ".room")
+        for data in (b"aquarea-settings-v1\nroom_sensor=sensors/a/temperature\x00garbage\n",
+                     b"aquarea-settings-v1\nroom_sensor=sensors/a/temperature\nextra\n",
+                     b"aquarea-settings-v1\nroom_sensor=sensors/" + b"a" * 200 + b"/temperature\n"):
+            room_path.write_bytes(data)
+            self.assertEqual(self.command(self.probe())["room_topic"], "")
 
     def test_console_logs_each_request_and_result(self):
         server = self.server()

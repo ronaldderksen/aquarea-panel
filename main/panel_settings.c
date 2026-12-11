@@ -72,11 +72,28 @@ bool panel_settings_normalize_host(const char *input, char *output, size_t capac
 
 void panel_settings_init(void)
 {
+    char target_text[16] = "";
+    int target = 0;
+    bool target_valid = panel_settings_target_load(target_text, sizeof(target_text)) && *target_text;
+    for (size_t i = 0; target_valid && target_text[i]; ++i) {
+        if (target_text[i] < '0' || target_text[i] > '9' || target > PANEL_ROOM_TARGET_MAX) target_valid = false;
+        else target = target * 10 + target_text[i] - '0';
+    }
+    target_valid &= target >= PANEL_ROOM_TARGET_MIN && target <= PANEL_ROOM_TARGET_MAX;
+    char listen[PANEL_ROOM_TOPIC_MAX + 1] = "";
+    bool listen_loaded = panel_settings_listen_load(listen, sizeof(listen));
+    panel_target_select(listen_loaded && (!*listen || panel_target_topic_valid(listen)) ? listen : "");
+    char topic[PANEL_ROOM_TOPIC_MAX + 1] = "";
+    bool room_loaded = panel_settings_room_load(topic, sizeof(topic));
+    bool room_valid = room_loaded && (!*topic || panel_room_topic_valid(topic));
+    panel_room_select(room_valid ? topic : "");
     char stored[PANEL_SETTINGS_HOST_MAX + 1] = "", normalized[sizeof(stored)] = "";
     bool loaded = panel_settings_storage_load(stored, sizeof(stored));
     bool valid = panel_settings_normalize_host(stored, normalized, sizeof(normalized));
     pthread_mutex_lock(&mutex);
     memset(&state, 0, sizeof(state));
+    state.room_target_set = target_valid;
+    state.room_target_tenths = target_valid ? target : 0;
     panel_heishamon_clear_http();
     if (loaded && valid) strcpy(state.host, normalized);
     snprintf(state.status, sizeof(state.status), "%s", !loaded || !valid ?
@@ -85,6 +102,34 @@ void panel_settings_init(void)
     requested = *state.host != 0;
     ++generation;
     pthread_mutex_unlock(&mutex);
+}
+
+bool panel_settings_save_target_topic(const char *topic)
+{
+    if (!topic || (*topic && !panel_target_topic_valid(topic))) return false;
+    if (!panel_settings_listen_save(topic)) return false;
+    return panel_target_select(topic);
+}
+
+bool panel_settings_save_room_target(int tenths)
+{
+    if (tenths < PANEL_ROOM_TARGET_MIN || tenths > PANEL_ROOM_TARGET_MAX) return false;
+    char text[16];
+    snprintf(text, sizeof(text), "%d", tenths);
+    if (!panel_settings_target_save(text)) return false;
+    pthread_mutex_lock(&mutex);
+    state.room_target_set = true;
+    state.room_target_tenths = tenths;
+    pthread_mutex_unlock(&mutex);
+    panel_target_local(tenths);
+    return true;
+}
+
+bool panel_settings_save_room_sensor(const char *topic)
+{
+    if (!topic || (*topic && !panel_room_topic_valid(topic))) return false;
+    if (!panel_settings_room_save(topic)) return false;
+    return panel_room_select(topic);
 }
 
 bool panel_settings_save_host(const char *input)

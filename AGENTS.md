@@ -637,3 +637,86 @@ Confirmed in two full-data publications:
   both profiles use the shared CMake application registration.
 - Linux honors an absolute `XDG_CONFIG_HOME` even when `HOME` is unset; only
   the fallback path requires `HOME`. Settings tests cover save and reload here.
+
+## External room temperature — December 11, 2026
+
+- Settings discovers up to 16 valid `sensors/+/temperature` topics from incoming
+  publications on the panel's own MQTT broker. Only one nonempty location level
+  matches. Choose a topic or None, then Save. A saved topic stays selectable even
+  before its publisher reconnects. Discovery updates while Settings is open.
+- The shared mutex-protected current-value model accepts finite decimal room
+  temperatures from -50 to +60 °C. Invalid, empty or binary readings invalidate
+  the value. Room readings have no time expiry, as explicitly requested: sensors
+  may publish only when their temperature changes. Broker loss invalidates room
+  readings; HeishaMon Offline does not. Room data does not mark pump feedback live.
+- The home screen displays the chosen external measurement as `Room ... °C`;
+  it does not change CV meanings, pump settings or send commands. No fallback to
+  the Panasonic controller sensor is implied by an unavailable external reading.
+- Persist only the selected topic: NVS `room_sensor` on firmware and an atomic
+  private `settings.conf.room` companion on desktop (also follows the isolated
+  `AQUAREA_SETTINGS_FILE` override). Never persist temperatures or discovery data.
+- Host model, settings, NVS adapter, callback and both-size GUI tests cover this
+  feature. Firmware compilation and physical validation were not requested.
+
+## Settings layout and leaving with changes — December 11, 2026
+
+- Settings places Reload readings with the HeishaMon address and keeps the
+  shared Save / Back to home actions below all fields. Reload refreshes readings
+  for the saved address and does not discard edits.
+- Back compares the edited address and selected room topic with saved settings.
+  Unsaved changes offer Save and leave, Discard changes, or Keep editing.
+  Invalid inputs or storage failures keep Settings open. Reverted edits and
+  newly discovered topics alone do not trigger the question.
+- Both-size desktop GUI tests cover saving both fields, each confirmation path,
+  sensor-only edits, discarded drafts, reverted edits, and invalid save attempts.
+
+## Room sensor in CV — December 11, 2026
+
+- A selected external room sensor supplies the CV main readout, labelled ROOM
+  and Room temperature, with flow below and Water target explicitly labelled.
+  Missing/invalid room feedback stays unknown rather than falling back to flow.
+  The correction bounds are hidden in room display mode. Without a selected room
+  sensor, the existing flow/curve display applies. This changes presentation only;
+  it does not switch pump control modes or add room-temperature commands.
+
+## Expanded CV and local room target — December 11, 2026
+
+- Tapping CV opens a larger view that covers the dashboard and tank. It keeps
+  the live CV readout and flow temperature, and offers a local room target in
+  half-degree steps from 5 to 35 °C, Save and Back. These are local preference
+  bounds, not retrieved or asserted heat-pump command limits.
+- A previously unset target starts as an unsaved 20 °C proposal. Only Save
+  persists it and immediately returns to the dashboard on success; a failed save
+  keeps the view open. Returning with changes offers save/discard/continue editing.
+  The target is a local preference only; no pump commands or control loop exist.
+- Persist integer tenths via NVS room_target or the atomic desktop .target
+  settings companion. Loaded values must be valid half-degree steps in range;
+  a missing or malformed target stays unset. No measurements/history are saved.
+
+## CV shows room temperatures only — December 11, 2026
+
+- Latest user decision supersedes flow/curve presentation in CV: both compact
+  and expanded CV show only the selected external room temperature and the saved
+  local room target. No sensor means unknown; no water-temperature fallback.
+- Flow and reported water target moved to the scrollable heat-pump details.
+  The tank retains its own water temperatures. Internal readings, curve feedback,
+  pump control strategy and MQTT/HTTP processing remain unchanged.
+
+## Room target listen topic — December 11, 2026
+
+- Settings separately discovers up to 16 `thermostat/+/target_temperature`
+  topics received by the panel broker. Save persists the selected listen topic
+  or None (NVS target_topic; desktop atomic .listen companion). Unsaved topic
+  choices participate in the leave-confirmation dialog.
+- Incoming selected targets accept decimal Celsius in [5,35] at 0.1 °C precision,
+  without expiry. They update compact CV and a clean expanded editor. An unsaved
+  edit stays intact and reports an external change; the dashboard still follows
+  the incoming value. Local Save replaces the active target until a new message.
+- Invalid selected payloads or broker failure invalidate the received target;
+  other topics and HeishaMon Offline do not. None uses the saved local target.
+  Only local Save persists a target value; incoming readings stay in RAM.
+- This is receive-only and adds no outgoing MQTT or heat-pump command. On a
+  new broker process, publishers must publish again (normally with retain);
+  discovery follows incoming publications and does not query another broker.
+- Local target storage accepts integer tenths; +/- still changes by 0.5 °C.
+  Host model, callback, settings persistence and both-size GUI tests cover it.

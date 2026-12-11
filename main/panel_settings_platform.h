@@ -8,3 +8,12 @@ bool panel_settings_network_ready(void);
 /* GET only, no redirects; return HTTP status or 0 on transport/size/cancel error. */
 int panel_settings_http_get(const char *host, const char *path, char *body, size_t capacity);
 bool panel_settings_cancelled(void);
+
+bool panel_settings_room_load(char *topic, size_t capacity);
+bool panel_settings_room_save(const char *topic);
+
+bool panel_settings_target_load(char *value, size_t capacity);
+bool panel_settings_target_save(const char *value);
+
+bool panel_settings_listen_load(char *topic, size_t capacity);
+bool panel_settings_listen_save(const char *topic);

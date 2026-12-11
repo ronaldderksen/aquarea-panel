@@ -130,6 +130,104 @@ static bool number(const char *text, float minimum, float maximum, bool integer,
     return true;
 }
 
+static panel_room_snapshot_t room_model, target_model;
+
+static bool external_topic_valid(const char *topic, const char *root, const char *suffix)
+{
+    if (!topic) return false;
+    size_t length = 0, root_length = strlen(root);
+    while (length <= PANEL_ROOM_TOPIC_MAX && topic[length]) ++length;
+    if (length > PANEL_ROOM_TOPIC_MAX || length <= root_length || strncmp(topic, root, root_length)) return false;
+    const char *end = strchr(topic + root_length, '/');
+    if (!end || end == topic + root_length || strcmp(end, suffix)) return false;
+    for (const unsigned char *p = (const unsigned char *)topic; *p; ++p)
+        if (*p < 33 || *p > 126 || *p == '+' || *p == '#') return false;
+    return true;
+}
+
+bool panel_room_topic_valid(const char *topic)
+{
+    return external_topic_valid(topic, "sensors/", "/temperature");
+}
+
+bool panel_target_topic_valid(const char *topic)
+{
+    return external_topic_valid(topic, "thermostat/", "/target_temperature");
+}
+
+static bool external_select(panel_room_snapshot_t *model, const char *topic, bool target)
+{
+    if (!topic || (*topic && !(target ? panel_target_topic_valid(topic) : panel_room_topic_valid(topic)))) return false;
+    pthread_mutex_lock(&mutex);
+    if (strcmp(model->selected, topic)) {
+        strcpy(model->selected, topic);
+        memset(&model->temperature, 0, sizeof(model->temperature));
+        for (size_t i = 0; i < model->count; ++i)
+            if (!strcmp(model->sensors[i].topic, topic)) model->temperature = model->sensors[i].temperature;
+    }
+    pthread_mutex_unlock(&mutex);
+    return true;
+}
+
+bool panel_room_select(const char *topic) { return external_select(&room_model, topic, false); }
+bool panel_target_select(const char *topic) { return external_select(&target_model, topic, true); }
+
+static bool external_receive_locked(panel_room_snapshot_t *model, const char *topic,
+                                    const void *payload, size_t length, uint64_t now, bool target)
+{
+    if (!(target ? panel_target_topic_valid(topic) : panel_room_topic_valid(topic))) return false;
+    char text[32];
+    float value = 0;
+    bool valid = payload && length && length < sizeof(text) && !memchr(payload, 0, length);
+    if (valid) {
+        memcpy(text, payload, length); text[length] = 0;
+        valid = number(text, target ? 5 : -50, target ? 35 : 60, false, &value);
+        if (valid && target) {
+            double tenths = strtod(text, NULL) * 10;
+            valid = fabs(tenths - round(tenths)) < 1e-8;
+        }
+    }
+    panel_hm_reading_t reading = {.known = valid, .value = value, .updated_ms = now};
+    if (!strcmp(model->selected, topic)) model->temperature = reading;
+    size_t index = 0;
+    while (index < model->count && strcmp(model->sensors[index].topic, topic)) ++index;
+    /* Invalid new publications do not fill the discovery list. */
+    if (index == model->count) {
+        if (!valid || model->count == PANEL_ROOM_SENSOR_MAX) return true;
+        strcpy(model->sensors[index].topic, topic);
+        ++model->count;
+    }
+    model->sensors[index].temperature = reading;
+    return true;
+}
+
+static void external_snapshot(const panel_room_snapshot_t *model, panel_room_snapshot_t *snapshot)
+{
+    if (!snapshot) return;
+    pthread_mutex_lock(&mutex);
+    *snapshot = *model;
+    pthread_mutex_unlock(&mutex);
+}
+
+void panel_room_snapshot(uint64_t now, panel_room_snapshot_t *snapshot)
+{
+    (void)now; /* Publishers may report only when the temperature changes. */
+    external_snapshot(&room_model, snapshot);
+}
+
+void panel_target_snapshot(panel_room_snapshot_t *snapshot)
+{
+    external_snapshot(&target_model, snapshot);
+}
+
+void panel_target_local(int tenths)
+{
+    if (tenths < 50 || tenths > 350) return;
+    pthread_mutex_lock(&mutex);
+    target_model.temperature = (panel_hm_reading_t){.known = true, .value = tenths / 10.0f};
+    pthread_mutex_unlock(&mutex);
+}
+
 static bool receive_locked(const char *name, const void *payload, size_t length, uint64_t now_ms, bool http)
 {
     int field = -1, counter = -1;
@@ -221,7 +319,8 @@ bool panel_heishamon_receive(const char *topic, const void *payload, size_t leng
 {
     if (!topic || (!payload && length)) return false;
     if (pthread_mutex_lock(&mutex) != 0) return false;
-    bool handled = false;
+    bool handled = external_receive_locked(&room_model, topic, payload, length, now_ms, false);
+    handled |= external_receive_locked(&target_model, topic, payload, length, now_ms, true);
     size_t prefix_length = strlen(prefix);
     if (!strncmp(topic, prefix, prefix_length) && topic[prefix_length] == '/')
         handled = receive_locked(topic + prefix_length + 1, payload, length, now_ms, false);
@@ -404,6 +503,9 @@ done:
 void panel_heishamon_transport_lost(void)
 {
     if (pthread_mutex_lock(&mutex) != 0) return;
+    room_model.temperature.known = target_model.temperature.known = false;
+    for (size_t i = 0; i < room_model.count; ++i) room_model.sensors[i].temperature.known = false;
+    for (size_t i = 0; i < target_model.count; ++i) target_model.sensors[i].temperature.known = false;
     model.unavailable = true;
     model.mqtt_unavailable = true;
     model.availability_revision = ++revision;

@@ -79,35 +79,39 @@ static bool settings_path(char *path, size_t capacity)
     return count > 0 && (size_t)count < capacity;
 }
 
-bool panel_settings_storage_load(char *host, size_t capacity)
+static bool storage_load(char *host, size_t capacity, const char *key, const char *suffix)
 {
     host[0] = 0;
     char path[4096];
-    if (!settings_path(path, sizeof(path))) return false;
+    if (!settings_path(path, sizeof(path) - 7)) return false;
+    strcat(path, suffix);
     FILE *file = fopen(path, "r");
     if (!file) return errno == ENOENT;
     char buffer[256];
     size_t length = fread(buffer, 1, sizeof(buffer) - 1, file);
-    static const char header[] = "aquarea-settings-v1\nheishamon=";
-    bool ok = !ferror(file) && length < sizeof(buffer) - 1 && length >= sizeof(header) - 1 &&
-              !memchr(buffer, 0, length) && !memcmp(buffer, header, sizeof(header) - 1);
+    char header[64];
+    snprintf(header, sizeof(header), "aquarea-settings-v1\n%s=", key);
+    size_t header_length = strlen(header);
+    bool ok = !ferror(file) && length < sizeof(buffer) - 1 && length >= header_length &&
+              !memchr(buffer, 0, length) && !memcmp(buffer, header, header_length);
     fclose(file);
     if (ok) {
         buffer[length] = 0;
         if (length && buffer[length - 1] == '\n') buffer[--length] = 0;
         if (length && buffer[length - 1] == '\r') buffer[--length] = 0;
-        const char *saved = buffer + sizeof(header) - 1;
-        size_t host_length = length - (sizeof(header) - 1);
+        const char *saved = buffer + header_length;
+        size_t host_length = length - (header_length);
         ok = host_length < capacity && !strchr(saved, '\r') && !strchr(saved, '\n');
         if (ok) memcpy(host, saved, host_length + 1);
     }
     return ok;
 }
 
-bool panel_settings_storage_save(const char *host)
+static bool storage_save(const char *host, const char *key, const char *suffix)
 {
     char path[4096], temporary[4120], directory[4096];
-    if (!settings_path(path, sizeof(path))) return false;
+    if (!settings_path(path, sizeof(path) - 7)) return false;
+    strcat(path, suffix);
     strcpy(directory, path);
     char *slash = strrchr(directory, '/');
     if (slash && slash != directory) {
@@ -125,13 +129,24 @@ bool panel_settings_storage_save(const char *host)
     if (descriptor < 0) return false;
     FILE *file = fdopen(descriptor, "w");
     if (!file) { close(descriptor); unlink(temporary); return false; }
-    bool ok = fprintf(file, "aquarea-settings-v1\nheishamon=%s\n", host) > 0;
+    bool ok = fprintf(file, "aquarea-settings-v1\n%s=%s\n", key, host) > 0;
     if (fflush(file) != 0 || fsync(descriptor) != 0) ok = false;
     if (fclose(file) != 0) ok = false;
     if (ok && rename(temporary, path) != 0) ok = false;
     if (!ok) unlink(temporary);
     return ok;
 }
+
+bool panel_settings_storage_load(char *host, size_t capacity) { return storage_load(host, capacity, "heishamon", ""); }
+bool panel_settings_storage_save(const char *host) { return storage_save(host, "heishamon", ""); }
+bool panel_settings_room_load(char *topic, size_t capacity) { return storage_load(topic, capacity, "room_sensor", ".room"); }
+bool panel_settings_room_save(const char *topic) { return storage_save(topic, "room_sensor", ".room"); }
+
+bool panel_settings_target_load(char *value, size_t capacity) { return storage_load(value, capacity, "room_target", ".target"); }
+bool panel_settings_target_save(const char *value) { return storage_save(value, "room_target", ".target"); }
+
+bool panel_settings_listen_load(char *topic, size_t capacity) { return storage_load(topic, capacity, "target_topic", ".listen"); }
+bool panel_settings_listen_save(const char *topic) { return storage_save(topic, "target_topic", ".listen"); }
 
 bool panel_settings_network_ready(void) { return true; }
 

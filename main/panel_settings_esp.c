@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-bool panel_settings_storage_load(char *host, size_t capacity)
+static bool storage_load(char *host, size_t capacity, const char *key)
 {
     if (!host || !capacity) return false;
     host[0] = 0;
@@ -17,7 +17,7 @@ bool panel_settings_storage_load(char *host, size_t capacity)
     if (result == ESP_ERR_NVS_NOT_FOUND) return true;
     if (result != ESP_OK) return false;
     size_t length = capacity;
-    result = nvs_get_str(handle, "heishamon", host, &length);
+    result = nvs_get_str(handle, key, host, &length);
     nvs_close(handle);
     if (result == ESP_ERR_NVS_NOT_FOUND) return true;
     bool valid = result == ESP_OK && length > 0 && length <= capacity &&
@@ -27,16 +27,27 @@ bool panel_settings_storage_load(char *host, size_t capacity)
     return valid;
 }
 
-bool panel_settings_storage_save(const char *host)
+static bool storage_save(const char *host, const char *key)
 {
     if (nvs_flash_init() != ESP_OK) return false;
     nvs_handle_t handle;
     if (nvs_open("panel_settings", NVS_READWRITE, &handle) != ESP_OK) return false;
-    esp_err_t result = nvs_set_str(handle, "heishamon", host);
+    esp_err_t result = nvs_set_str(handle, key, host);
     if (result == ESP_OK) result = nvs_commit(handle);
     nvs_close(handle);
     return result == ESP_OK;
 }
+
+bool panel_settings_storage_load(char *host, size_t capacity) { return storage_load(host, capacity, "heishamon"); }
+bool panel_settings_storage_save(const char *host) { return storage_save(host, "heishamon"); }
+bool panel_settings_room_load(char *topic, size_t capacity) { return storage_load(topic, capacity, "room_sensor"); }
+bool panel_settings_room_save(const char *topic) { return storage_save(topic, "room_sensor"); }
+
+bool panel_settings_target_load(char *value, size_t capacity) { return storage_load(value, capacity, "room_target"); }
+bool panel_settings_target_save(const char *value) { return storage_save(value, "room_target"); }
+
+bool panel_settings_listen_load(char *topic, size_t capacity) { return storage_load(topic, capacity, "target_topic"); }
+bool panel_settings_listen_save(const char *topic) { return storage_save(topic, "target_topic"); }
 
 bool panel_settings_network_ready(void) { return panel_wifi_state() == PANEL_WIFI_CONNECTED; }
 

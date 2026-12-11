@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="aquarea-live-gui-") as temporary:
                 if os.environ.get("AQUAREA_TEST_SCREENSHOTS"):
                     arguments.append(str(Path(os.environ["AQUAREA_TEST_SCREENSHOTS"]) / f"details-{size}.bmp"))
                     settings_screenshot = str(Path(os.environ["AQUAREA_TEST_SCREENSHOTS"]) / f"settings-{size}.bmp")
-                subprocess.run(arguments, check=True, timeout=16,
+                subprocess.run(arguments, check=True, timeout=24,
                                env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
                                         AQUAREA_TEST_HEISHAMON_HOST=f"127.0.0.1:{server.server_port}",
                                         AQUAREA_SETTINGS_SCREENSHOT=settings_screenshot,

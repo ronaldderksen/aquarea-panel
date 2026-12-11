@@ -347,10 +347,90 @@ static void test_concurrent(void)
     }
     assert(pthread_join(thread, NULL) == 0);
 }
+static void test_room_sensors(void)
+{
+    reset();
+    const char *topic = "sensors/living_room/temperature";
+    panel_room_snapshot_t room;
+    assert(!panel_room_select("sensors/+/temperature"));
+    assert(!panel_room_topic_valid("sensors/a/b/temperature"));
+    assert(!panel_room_topic_valid("sensors//temperature"));
+    assert(!panel_room_topic_valid("sensors/a/temperature\n"));
+    assert(panel_room_select(topic));
+    panel_room_snapshot(100, &room);
+    assert(!room.temperature.known && room.count == 0);
+    assert(panel_heishamon_receive(topic, "19.6", 4, 100));
+    panel_room_snapshot(100, &room);
+    assert(room.count == 1 && room.temperature.known && fabsf(room.temperature.value - 19.6f) < .001f);
+    panel_heishamon_snapshot(100, &state);
+    assert(state.mqtt_status == PANEL_HM_WAITING); // Room data cannot make pump feedback live.
+    receive("LWT", "Offline", 101);
+    panel_room_snapshot(101, &room);
+    assert(room.temperature.known); // Independent publisher.
+    assert(panel_heishamon_receive(topic, "NaN", 3, 102));
+    panel_room_snapshot(102, &room); assert(!room.temperature.known);
+    assert(panel_heishamon_receive(topic, "19\0x", 4, 103));
+    panel_room_snapshot(103, &room); assert(!room.temperature.known);
+    assert(panel_heishamon_receive(topic, "61", 2, 104));
+    panel_room_snapshot(104, &room); assert(!room.temperature.known);
+    assert(panel_heishamon_receive(topic, "20.2", 4, 105));
+    panel_room_snapshot(UINT64_C(86400000), &room); assert(room.temperature.known && fabsf(room.temperature.value - 20.2f) < .001f);
+    assert(panel_room_select(""));
+    panel_room_snapshot(105, &room); assert(!room.temperature.known);
+    assert(panel_room_select(topic));
+    panel_room_snapshot(105, &room); assert(room.temperature.known);
+    panel_heishamon_transport_lost();
+    panel_room_snapshot(106, &room); assert(!room.temperature.known);
+    assert(panel_heishamon_receive(topic, "21", 2, 107));
+    panel_room_snapshot(107, &room); assert(room.temperature.known);
+    for (unsigned i = 0; i < PANEL_ROOM_SENSOR_MAX + 3; ++i) {
+        char other[80]; snprintf(other, sizeof(other), "sensors/room%u/temperature", i);
+        assert(panel_heishamon_receive(other, "18", 2, 108));
+    }
+    panel_room_snapshot(108, &room); assert(room.count == PANEL_ROOM_SENSOR_MAX);
+    assert(panel_room_select("sensors/overflow/temperature"));
+    assert(panel_heishamon_receive("sensors/overflow/temperature", "22", 2, 109));
+    panel_room_snapshot(109, &room); assert(room.temperature.known && room.temperature.value == 22);
+    assert(panel_room_select(""));
+}
+
+static void test_target_topics(void)
+{
+    const char *topic = "thermostat/living_room/target_temperature";
+    panel_room_snapshot_t target;
+    assert(panel_target_topic_valid(topic));
+    assert(!panel_target_topic_valid("thermostat/+/target_temperature"));
+    assert(!panel_target_topic_valid("thermostat/a/b/target_temperature"));
+    assert(!panel_target_topic_valid("thermostat//target_temperature"));
+    assert(panel_heishamon_receive(topic, "21.6", 4, 100));
+    assert(panel_target_select(topic));
+    panel_target_snapshot(&target);
+    assert(target.count == 1 && target.temperature.known && fabsf(target.temperature.value - 21.6f) < .001f);
+    assert(panel_heishamon_receive("thermostat/other/target_temperature", "25", 2, 101));
+    panel_target_snapshot(&target);
+    assert(fabsf(target.temperature.value - 21.6f) < .001f);
+    const char *invalid[] = {"NaN", "36", "4", "21.65", "35.00000000001", "21 C", ""};
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        assert(panel_heishamon_receive(topic, invalid[i], strlen(invalid[i]), 102 + i));
+        panel_target_snapshot(&target); assert(!target.temperature.known);
+    }
+    assert(panel_heishamon_receive(topic, "21\0x", 4, 110));
+    panel_target_snapshot(&target); assert(!target.temperature.known);
+    panel_target_local(205);
+    panel_target_snapshot(&target); assert(target.temperature.known && target.temperature.value == 20.5f);
+    assert(panel_heishamon_receive(topic, "22", 2, 111));
+    panel_target_snapshot(&target); assert(target.temperature.value == 22);
+    assert(panel_target_select("thermostat/other/target_temperature"));
+    panel_target_snapshot(&target); assert(target.temperature.value == 25);
+    panel_heishamon_transport_lost();
+    panel_target_snapshot(&target); assert(!target.temperature.known);
+    assert(panel_target_select(""));
+}
+
 int main(void)
 {
     test_validation(); test_freshness(); test_cop(); test_counters_and_sensors(); test_real_power_profile();
-    test_http_recovery(); test_http_missing_availability_race(); test_http_power_cycle_race(); test_independent_connections(); test_concurrent();
+    test_http_recovery(); test_http_missing_availability_race(); test_http_power_cycle_race(); test_independent_connections(); test_concurrent(); test_room_sensors(); test_target_topics();
     puts("HeishaMon parsing, expiry, COP, HTTP recovery, and concurrent access passed.");
     return 0;
 }

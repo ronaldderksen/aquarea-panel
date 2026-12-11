@@ -19,6 +19,22 @@ static lv_obj_t *find_text(lv_obj_t *root, const char *text)
     }
     return NULL;
 }
+static lv_obj_t *find_type(lv_obj_t *root, const lv_obj_class_t *type)
+{
+    if (lv_obj_check_type(root, type)) return root;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(root); ++i) {
+        lv_obj_t *found = find_type(lv_obj_get_child(root, i), type);
+        if (found) return found;
+    }
+    return NULL;
+}
+static void click_text(lv_obj_t *screen, const char *text)
+{
+    lv_obj_t *found = find_text(screen, text);
+    assert(found);
+    lv_obj_send_event(lv_obj_get_parent(found), LV_EVENT_CLICKED, NULL);
+}
+
 static void receive(const char *topic, const char *value)
 {
     char full[160];
@@ -68,8 +84,8 @@ int main(int argc, char **argv)
     receive("main/Heat_Power_Consumption", "1200");
     receive("main/Heat_Power_Production", "4800");
     refresh();
-    assert(find_text(screen, "32.25") && find_text(screen, "46.0"));
-    assert(find_text(screen, "32.0 °C") && find_text(screen, "48.0 °C"));
+    assert(!find_text(screen, "32.25") && find_text(screen, "ROOM") && find_text(screen, "46.0"));
+    assert(!find_text(screen, "32.0 °C") && find_text(screen, "48.0 °C"));
     assert(find_text(screen, "7.0 °C") && find_text(screen, "17.2 l/min"));
     assert(find_text(screen, "4.0") && find_text(screen, "Heating"));
     assert(find_text(screen, "Compressor 38 Hz"));
@@ -110,15 +126,15 @@ int main(int argc, char **argv)
         refresh();
         assert(find_text(screen, "Water temperature"));
         assert(find_text(screen, "MQTT connected") && find_text(screen, "HeishaMon connected"));
-        assert(find_text(screen, "CURVE OFFSET") && find_text(screen, "-5"));
-        assert(find_text(screen, "Flow 32.25 °C"));
+        assert(!find_text(screen, "CURVE OFFSET") && !find_text(screen, "-5"));
+        assert(find_text(screen, "Flow temperature") && find_text(screen, "32.25 °C"));
         receive("main/Z1_Heat_Request_Temp", "-4");
         refresh();
-        assert(find_text(screen, "-4") && find_text(screen, "-4 K"));
+        assert(!find_text(screen, "-4") && find_text(screen, "-4 K"));
         receive("main/Heating_Mode", "1");
         receive("main/Z1_Heat_Request_Temp", "35");
         refresh();
-        assert(!find_text(screen, "CURVE OFFSET") && find_text(screen, "32.25"));
+        assert(!find_text(screen, "CURVE OFFSET") && !find_text(screen, "32.25"));
         receive("main/Heating_Mode", "0");
         receive("main/Z1_Heat_Request_Temp", "-5");
     }
@@ -145,6 +161,7 @@ int main(int argc, char **argv)
         snprintf(path, sizeof(path), "%s.home.bmp", argv[2]);
         screenshot(display, path);
     }
+    assert(panel_heishamon_receive("sensors/living_room/temperature", "19.6", 4, panel_now_ms()));
     // Settings must remain usable while background labels update.
     lv_obj_t *gear = lv_obj_get_parent(find_text(screen, LV_SYMBOL_SETTINGS));
     lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
@@ -154,6 +171,17 @@ int main(int argc, char **argv)
         lv_obj_t *child = lv_obj_get_child(overlay, i);
         if (lv_obj_check_type(child, &lv_textarea_class)) input = child;
     }
+    lv_obj_t *dropdown = NULL;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(overlay); ++i) {
+        lv_obj_t *child = lv_obj_get_child(overlay, i);
+        if (!dropdown && lv_obj_check_type(child, &lv_dropdown_class)) dropdown = child;
+    }
+    assert(dropdown && strstr(lv_dropdown_get_options(dropdown), "sensors/living_room/temperature"));
+    lv_dropdown_set_selected(dropdown, 1);
+    assert(panel_heishamon_receive("sensors/bedroom/temperature", "18", 2, panel_now_ms()));
+    refresh();
+    assert(strstr(lv_dropdown_get_options(dropdown), "sensors/bedroom/temperature"));
+    assert(lv_dropdown_get_selected(dropdown) == 1);
     assert(input && !strcmp(lv_textarea_get_text(input), installer_host ? installer_host : ""));
     lv_textarea_set_text(input, "http://heishamon.local/");
     lv_obj_send_event(input, LV_EVENT_FOCUSED, NULL);
@@ -162,13 +190,23 @@ int main(int argc, char **argv)
     panel_settings_snapshot_t settings;
     panel_settings_snapshot(&settings);
     assert(!strcmp(settings.host, "heishamon.local"));
+    panel_room_snapshot_t room;
+    panel_room_snapshot(panel_now_ms(), &room);
+    assert(!strcmp(room.selected, "sensors/living_room/temperature") && room.temperature.known);
     const char *settings_screenshot = getenv("AQUAREA_SETTINGS_SCREENSHOT");
     if (settings_screenshot && *settings_screenshot) {
         screenshot(display, settings_screenshot);
+        lv_dropdown_open(dropdown);
+        char list_path[512];
+        snprintf(list_path, sizeof(list_path), "%s.list.bmp", settings_screenshot);
+        screenshot(display, list_path);
+        lv_dropdown_close(dropdown);
     }
     panel_settings_init(); // Simulate reading the persisted address at startup.
     panel_settings_snapshot(&settings);
     assert(!strcmp(settings.host, "heishamon.local"));
+    panel_room_snapshot(panel_now_ms(), &room);
+    assert(!strcmp(room.selected, "sensors/living_room/temperature"));
     lv_textarea_set_text(input, "https://bad.example");
     lv_obj_send_event(lv_obj_get_parent(find_text(screen, "Save")), LV_EVENT_CLICKED, NULL);
     assert(find_text(screen, "Enter an IP address or hostname, optionally with :port"));
@@ -179,10 +217,117 @@ int main(int argc, char **argv)
     receive("main/Error", "H72");
     receive("main/Main_Outlet_Temp", "35.5");
     refresh();
-    assert(find_text(screen, "Settings") && find_text(screen, "35.5"));
+    assert(find_text(screen, "Settings") && !find_text(screen, "Flow 35.50 °C"));
+    assert(find_text(screen, "19.6") && find_text(screen, "ROOM"));
+    assert(find_text(screen, "Room target") && !find_text(screen, "Water target"));
     assert(find_text(screen, "Heat pump fault: H72"));
     lv_obj_t *back = lv_obj_get_parent(find_text(screen, "Back to home"));
     lv_obj_send_event(back, LV_EVENT_CLICKED, NULL);
+    assert(!find_text(screen, "Settings")); // Saved settings leave without a question.
+    click_text(screen, "CV");
+    lv_obj_t *expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
+    assert(find_text(expanded, "Room target") && find_text(expanded, "19.6"));
+    assert(!find_text(expanded, "TANK"));
+    assert(!find_text(expanded, "Water target") && !find_text(expanded, "35.5"));
+    click_text(expanded, "+");
+    assert(find_text(expanded, "20.5 °C"));
+    click_text(expanded, "Back");
+    assert(find_text(expanded, "Unsaved changes"));
+    click_text(expanded, "Keep editing");
+    click_text(expanded, "Save");
+    panel_settings_snapshot(&settings);
+    assert(settings.room_target_set && settings.room_target_tenths == 205);
+    assert(!find_text(screen, "Save"));
+    click_text(screen, "CV");
+    expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
+    assert(find_text(expanded, "20.5 °C"));
+    if (settings_screenshot && *settings_screenshot) {
+        char expanded_path[512];
+        snprintf(expanded_path, sizeof(expanded_path), "%s.expanded.bmp", settings_screenshot);
+        screenshot(display, expanded_path);
+    }
+    click_text(expanded, "+");
+    click_text(expanded, "Back");
+    click_text(expanded, "Discard changes");
+    click_text(screen, "CV");
+    expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
+    assert(find_text(expanded, "20.5 °C"));
+    click_text(expanded, "-");
+    click_text(expanded, "Back");
+    click_text(expanded, "Save and leave");
+    panel_settings_init();
+    panel_settings_snapshot(&settings);
+    assert(settings.room_target_set && settings.room_target_tenths == 200);
+
+    if (settings_screenshot && *settings_screenshot) {
+        char home_path[512];
+        snprintf(home_path, sizeof(home_path), "%s.room.bmp", settings_screenshot);
+        screenshot(display, home_path);
+    }
+    assert(panel_heishamon_receive("sensors/living_room/temperature", "bad", 3, panel_now_ms()));
+    refresh();
+    assert(find_text(screen, "ROOM") && !find_text(screen, "19.6"));
+    assert(!find_text(screen, "Flow 35.50 °C") && !find_text(screen, "35.5")); // No fallback to water temperature.
+    assert(panel_heishamon_receive("sensors/living_room/temperature", "19.6", 4, panel_now_ms()));
+    lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
+    overlay = lv_obj_get_parent(find_text(screen, "HeishaMon IP / hostname"));
+    input = find_type(overlay, &lv_textarea_class);
+    dropdown = find_type(overlay, &lv_dropdown_class);
+    assert(input && dropdown);
+    lv_textarea_set_text(input, "invalid/host");
+    click_text(screen, "Back to home");
+    assert(find_text(screen, "Unsaved changes"));
+    if (settings_screenshot && *settings_screenshot) {
+        char prompt_path[512];
+        snprintf(prompt_path, sizeof(prompt_path), "%s.prompt.bmp", settings_screenshot);
+        screenshot(display, prompt_path);
+    }
+    click_text(screen, "Keep editing");
+    assert(!find_text(screen, "Unsaved changes"));
+    assert(!strcmp(lv_textarea_get_text(input), "invalid/host"));
+    click_text(screen, "Back to home");
+    click_text(screen, "Save and leave");
+    assert(find_text(screen, "Settings") && !find_text(screen, "Unsaved changes"));
+    assert(find_text(screen, "Enter an IP address or hostname, optionally with :port"));
+    click_text(screen, "Back to home");
+    click_text(screen, "Discard changes");
+    assert(!find_text(screen, "Settings"));
+    panel_settings_snapshot(&settings);
+    assert(!*settings.host);
+    lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
+    overlay = lv_obj_get_parent(find_text(screen, "HeishaMon IP / hostname"));
+    input = find_type(overlay, &lv_textarea_class);
+    dropdown = find_type(overlay, &lv_dropdown_class);
+    assert(!*lv_textarea_get_text(input));
+    // Reverting an edit is clean; a sensor-only change also needs confirmation.
+    lv_textarea_set_text(input, "changed.local");
+    lv_textarea_set_text(input, "");
+    click_text(screen, "Back to home");
+    assert(!find_text(screen, "Settings"));
+    lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
+    overlay = lv_obj_get_parent(find_text(screen, "HeishaMon IP / hostname"));
+    dropdown = find_type(overlay, &lv_dropdown_class);
+    lv_dropdown_set_selected(dropdown, 0);
+    click_text(screen, "Back to home");
+    assert(find_text(screen, "Unsaved changes"));
+    click_text(screen, "Discard changes");
+    panel_room_snapshot(panel_now_ms(), &room);
+    assert(!strcmp(room.selected, "sensors/living_room/temperature"));
+    lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
+    overlay = lv_obj_get_parent(find_text(screen, "HeishaMon IP / hostname"));
+    input = find_type(overlay, &lv_textarea_class);
+    dropdown = find_type(overlay, &lv_dropdown_class);
+    lv_textarea_set_text(input, "saved.local");
+    lv_dropdown_set_selected(dropdown, 0);
+    click_text(screen, "Back to home");
+    click_text(screen, "Save and leave");
+    assert(!find_text(screen, "Settings"));
+    panel_settings_snapshot(&settings);
+    panel_room_snapshot(panel_now_ms(), &room);
+    assert(!strcmp(settings.host, "saved.local") && !*room.selected);
+    lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
+    click_text(screen, "Back to home");
+    assert(!find_text(screen, "Settings"));
     receive("LWT", "Offline");
     refresh();
     assert(find_text(screen, "MQTT offline"));
@@ -197,6 +342,56 @@ int main(int argc, char **argv)
     panel_gui_start();
     refresh();
     assert(find_text(screen, "MQTT offline"));
+    // Discover, select and follow an external thermostat target.
+    const char *listen = "thermostat/living_room/target_temperature";
+    assert(panel_heishamon_receive(listen, "21.6", 4, panel_now_ms()));
+    assert(panel_heishamon_receive("thermostat/bedroom/target_temperature", "18", 2, panel_now_ms()));
+    gear = lv_obj_get_parent(find_text(screen, LV_SYMBOL_SETTINGS));
+    lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
+    overlay = lv_obj_get_parent(find_text(screen, "Room target listen topic"));
+    lv_obj_t *listen_dropdown = NULL;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(overlay); ++i) {
+        lv_obj_t *child = lv_obj_get_child(overlay, i);
+        if (lv_obj_check_type(child, &lv_dropdown_class) &&
+            strstr(lv_dropdown_get_options(child), listen)) listen_dropdown = child;
+    }
+    assert(listen_dropdown);
+    lv_dropdown_set_selected(listen_dropdown, 1);
+    click_text(screen, "Back to home");
+    assert(find_text(screen, "Unsaved changes"));
+    click_text(screen, "Keep editing");
+    click_text(screen, "Save");
+    panel_target_snapshot(&room);
+    assert(!strcmp(room.selected, listen));
+    if (settings_screenshot && *settings_screenshot) screenshot(display, settings_screenshot);
+    click_text(screen, "Back to home");
+    refresh();
+    assert(find_text(screen, "21.6 °C"));
+    click_text(screen, "CV");
+    expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
+    assert(find_text(expanded, "21.6 °C"));
+    assert(panel_heishamon_receive(listen, "22.5", 4, panel_now_ms()));
+    refresh();
+    assert(find_text(expanded, "22.5 °C"));
+    click_text(expanded, "+");
+    assert(panel_heishamon_receive(listen, "23.5", 4, panel_now_ms()));
+    refresh();
+    assert(find_text(expanded, "23.0 °C"));
+    assert(find_text(expanded, "Target changed on MQTT; your edit is unsaved"));
+    click_text(expanded, "Save");
+    assert(panel_heishamon_receive(listen, "24", 2, panel_now_ms()));
+    refresh();
+    assert(find_text(screen, "24.0 °C"));
+    assert(panel_heishamon_receive(listen, "bad", 3, panel_now_ms()));
+    refresh();
+    assert(!find_text(screen, "24.0 °C"));
+    panel_settings_init();
+    panel_target_snapshot(&room);
+    assert(!strcmp(room.selected, listen));
+    assert(panel_settings_save_target_topic(""));
+    assert(panel_heishamon_receive(listen, "25", 2, panel_now_ms()));
+    refresh();
+    assert(find_text(screen, "23.0 °C") && !find_text(screen, "25.0 °C"));
     lv_deinit();
     SDL_Quit();
     puts("Live GUI readings, settings, fault, and offline updates passed.");

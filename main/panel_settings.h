@@ -7,11 +7,13 @@
 typedef struct {
     char host[PANEL_SETTINGS_HOST_MAX + 1];
     char status[128];
+    bool room_target_set;
+    int room_target_tenths;
     bool loading;
     uint64_t loaded_ms;
 } panel_settings_snapshot_t;
 
-/* Initialize before GUI/network startup. Saved configuration is only an address;
+/* Initialize before GUI/network startup. Saved configuration contains preferences;
  * HTTP and MQTT values share panel_heishamon; no parameter cache lives here. */
 void panel_settings_init(void);
 bool panel_settings_start(void);
@@ -20,3 +22,15 @@ bool panel_settings_save_host(const char *host);
 void panel_settings_reload(void);
 void panel_settings_snapshot(panel_settings_snapshot_t *snapshot);
 bool panel_settings_normalize_host(const char *input, char *output, size_t capacity);
+
+/* Empty topic disables the external room temperature. */
+bool panel_settings_save_room_sensor(const char *topic);
+
+/* Local preference only; no pump command. Integer tenths, 5 to 35 °C. */
+#define PANEL_ROOM_TARGET_MIN 50
+#define PANEL_ROOM_TARGET_MAX 350
+#define PANEL_ROOM_TARGET_STEP 5
+bool panel_settings_save_room_target(int tenths);
+
+/* Empty disables receiving an external room target. */
+bool panel_settings_save_target_topic(const char *topic);
