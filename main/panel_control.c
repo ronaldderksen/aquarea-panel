@@ -1,5 +1,6 @@
 #include "panel_control.h"
 #include "panel_tank.h"
+#include "panel_room.h"
 #include "panel_mqtt_broker.h"
 #include "panel_time.h"
 #include "panel_master.h"
@@ -116,6 +117,9 @@ static bool cv_command_parameters(panel_cv_action_t action, int value,
         *field = PANEL_HM_QUIET; *command = "SetQuietMode"; return value >= 0 && value <= 3;
     case PANEL_CV_POWERFUL:
         *field = PANEL_HM_POWERFUL; *command = "SetPowerfulMode"; return value >= 0 && value <= 3;
+    case PANEL_CV_ROOM_TARGET:
+        *field = PANEL_HM_ZONE_REQUEST; *command = "SetZ1HeatRequestTemperature";
+        return panel_room_setpoint_valid(value);
     case PANEL_CV_SHIFT:
         *field = PANEL_HM_ZONE_REQUEST; *command = "SetZ1HeatRequestTemperature";
         return value >= -5 && value <= 5;
@@ -134,6 +138,7 @@ static bool cv_supported(panel_cv_action_t action, panel_hm_field_t field,
                          const panel_hm_snapshot_t *view)
 {
     if (view->mqtt_status != PANEL_HM_LIVE || !view->fields[field].known) return false;
+    if (action == PANEL_CV_ROOM_TARGET) return panel_internal_thermostat(view);
     if (action == PANEL_CV_SHIFT)
         return view->fields[PANEL_HM_ZONE_SENSOR].known && view->fields[PANEL_HM_ZONE_SENSOR].value == 0 &&
                view->fields[PANEL_HM_HEATING_MODE].known && view->fields[PANEL_HM_HEATING_MODE].value == 0;
@@ -145,7 +150,9 @@ static bool cv_supported(panel_cv_action_t action, panel_hm_field_t field,
 
 static bool room_ready(const panel_hm_snapshot_t *view, const panel_room_control_input_t *input)
 {
-    return !cv_manual_paused && input->temperature.known && input->target.known &&
+    if (cv_manual_paused || !view->fields[PANEL_HM_ZONE_SENSOR].known) return false;
+    if (panel_internal_thermostat(view)) return panel_room_setpoint(view, input) != 0;
+    return view->fields[PANEL_HM_ZONE_SENSOR].value == 0 && input->temperature.known && input->target.known &&
         cv_supported(PANEL_CV_HEATING, PANEL_HM_MODE, view) &&
         view->fields[PANEL_HM_POWER_STATE].known && (view->fields[PANEL_HM_POWER_STATE].value == 1 || room_power_off_owned) &&
         view->fields[PANEL_HM_DEFROST].known && view->fields[PANEL_HM_DEFROST].value == 0 &&
@@ -218,8 +225,11 @@ static bool start_function(bool tank, bool enabled, const panel_hm_snapshot_t *v
     int mode = (int)f[PANEL_HM_MODE].value, power = (int)f[PANEL_HM_POWER_STATE].value;
     if (!tank && mode != 0 && mode != 3 && mode != 4) return false;
     if (request.phase != CV_IDLE) {
-        if (!request.owned || request.action != PANEL_CV_TANK_TARGET) return false;
-        panel_master_cancel_cv(); request.phase = CV_IDLE; tank_control.attempted = false;
+        if (!request.owned || (request.action != PANEL_CV_TANK_TARGET && request.action != PANEL_CV_ROOM_TARGET)) return false;
+        panel_master_cancel_cv();
+        if (request.action == PANEL_CV_TANK_TARGET) tank_control.attempted = false;
+        else room_decision.evaluated = false;
+        request.phase = CV_IDLE;
     }
     bool actual = power && (tank ? panel_mode_has_tank(mode) : mode == 0 || mode == 4);
     if (!tank && !automatic) {
@@ -261,7 +271,8 @@ static void prepare_function_change(const panel_hm_snapshot_t *view)
     if (valid && function_change.automatic) {
         panel_room_control_input_t room; panel_room_control_input(&room);
         int demand = room_demand(&room);
-        valid = !cv_manual_paused && room.temperature.known && room.target.known &&
+        valid = f[PANEL_HM_ZONE_SENSOR].known && f[PANEL_HM_ZONE_SENSOR].value == 0 &&
+            !cv_manual_paused && room.temperature.known && room.target.known &&
             (!demand || demand == function_change.demand) && room.configuration_revision == function_change.room_configuration &&
             f[PANEL_HM_DEFROST].known && f[PANEL_HM_DEFROST].value == 0 &&
             (!view->error_known || !strcmp(view->error, "No error"));
@@ -336,7 +347,7 @@ bool panel_control_request(panel_cv_action_t action, int value)
     bool allowed = action == PANEL_CV_HEATING ?
         ((value == 3 || value == 4) && start_function(false, value == 4, &view, false, 0)) :
         action == PANEL_CV_SHIFT ? edit_curve(value, &view) :
-        (!function_change.active && !curve_edit.pending && action != PANEL_CV_POWER &&
+        (!function_change.active && !curve_edit.pending && action != PANEL_CV_POWER && action != PANEL_CV_ROOM_TARGET &&
          queue_request(action, value, &view, false, false));
     pthread_mutex_unlock(&mutex);
     return allowed;
@@ -400,7 +411,7 @@ void panel_control_snapshot(panel_cv_command_snapshot_t *snapshot)
     snapshot->tank_heating = tank_control.initialized && tank_control.heating;
     snapshot->busy = request.phase != CV_IDLE || curve_edit.pending || tank_edit.pending || function_change.active;
     snapshot->cv_busy = function_change.active || curve_edit.pending ||
-        (request.phase != CV_IDLE && !(request.owned && request.action == PANEL_CV_TANK_TARGET));
+        (request.phase != CV_IDLE && !(request.owned && (request.action == PANEL_CV_TANK_TARGET || request.action == PANEL_CV_ROOM_TARGET)));
     strcpy(snapshot->message, request.message);
     panel_hm_snapshot_t view;
     panel_room_control_input_t input;
@@ -432,7 +443,8 @@ static void prepare_room_request(const panel_hm_snapshot_t *view)
     if (!panel_master_can_heat() || !room_ready(view, &input)) return;
     panel_master_snapshot_t master;
     panel_master_snapshot(&master);
-    int desired = room_demand(&input);
+    bool thermostat = panel_internal_thermostat(view);
+    int desired = thermostat ? panel_room_setpoint(view, &input) : room_demand(&input);
     if (!desired) return;
     if (!room_decision.evaluated || room_decision.desired != desired ||
         room_decision.configuration != input.configuration_revision ||
@@ -444,6 +456,21 @@ static void prepare_room_request(const panel_hm_snapshot_t *view)
         room_decision.configuration = input.configuration_revision;
         room_decision.mqtt_generation = view->mqtt_generation;
         room_decision.master_generation = master.generation;
+    }
+    if (thermostat) {
+        if (room_decision.attempted) return;
+        bool replacing = request.phase != CV_IDLE && request.action == PANEL_CV_ROOM_TARGET;
+        if (replacing) {
+            /* The previous value may already be on the wire, even if TOP27
+             * still matches the newly requested value. */
+            panel_master_cancel_cv();
+            request.phase = CV_IDLE;
+        }
+        if (request.phase == CV_IDLE &&
+            ((!replacing && view->fields[PANEL_HM_ZONE_REQUEST].value == desired) ||
+             queue_request(PANEL_CV_ROOM_TARGET, desired, view, replacing, true)))
+            room_decision.attempted = true;
+        return;
     }
     bool actual = view->fields[PANEL_HM_POWER_STATE].value == 1 &&
         (view->fields[PANEL_HM_MODE].value == 0 || view->fields[PANEL_HM_MODE].value == 4);
@@ -592,7 +619,8 @@ void panel_control_broker_tick(void)
     if (room_power_off_owned) {
         panel_master_snapshot_t owner;
         panel_master_snapshot(&owner);
-        if (!owner.master || owner.generation != room_power_master || view.mqtt_generation != room_power_session ||
+        if (!view.fields[PANEL_HM_ZONE_SENSOR].known || view.fields[PANEL_HM_ZONE_SENSOR].value != 0 ||
+            !owner.master || owner.generation != room_power_master || view.mqtt_generation != room_power_session ||
             !view.fields[PANEL_HM_POWER_STATE].known || view.fields[PANEL_HM_POWER_STATE].value != 0 ||
             !view.fields[PANEL_HM_MODE].known || view.fields[PANEL_HM_MODE].value != 0)
             room_power_off_owned = false;
@@ -600,7 +628,9 @@ void panel_control_broker_tick(void)
     prepare_goal_change();
     prepare_function_change(&view);
     prepare_curve_request(&view); prepare_tank_request(&view);
-    if (!function_change.active && (request.phase == CV_IDLE || (request.owned && request.action == PANEL_CV_TANK_TARGET)))
+    if (!function_change.active && (request.phase == CV_IDLE ||
+        (request.owned && request.action == PANEL_CV_TANK_TARGET) ||
+        (request.action == PANEL_CV_ROOM_TARGET && panel_internal_thermostat(&view))))
         prepare_room_request(&view);
     prepare_tank_control(&view);
     int goal; uint64_t goal_version;
@@ -622,6 +652,12 @@ void panel_control_broker_tick(void)
         cancel_reason = "Request cancelled; MQTT feedback unavailable";
     else if (!cv_supported(request.action, request.field, &view))
         cancel_reason = "Request cancelled; control settings unavailable or changed";
+    if (!cancel_reason && request.action == PANEL_CV_ROOM_TARGET) {
+        panel_room_control_input_t room;
+        panel_room_control_input(&room);
+        if (cv_manual_paused || panel_room_setpoint(&view, &room) != request.value)
+            cancel_reason = "Request cancelled; room input changed";
+    }
     if (!cancel_reason && request.owned && request.action == PANEL_CV_TANK_TARGET &&
         !(tank_control_enabled ? tank_ready(&view) : panel_tank_write_allowed(&view)))
         cancel_reason = "Request cancelled; tank control inputs unavailable";

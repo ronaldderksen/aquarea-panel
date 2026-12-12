@@ -2,6 +2,7 @@
 #include "panel_master.h"
 #include "panel_mqtt_lease.h"
 #include "panel_tank.h"
+#include "panel_room.h"
 #include "panel_time.h"
 #include <inttypes.h>
 #include <pthread.h>
@@ -21,7 +22,7 @@ static panel_master_snapshot_t state;
 static char master_topic[160], fixed_id[24], online[48], offline[48];
 static bool initialized, first_claim = true, lease_started, pending, pending_tank;
 static char pending_topic[160], pending_payload[4];
-static int pending_mode, pending_power;
+static int pending_mode, pending_power, pending_room_target, pending_sensor;
 static bool pending_power_known;
 static uint64_t command_generation;
 static uint64_t last_owner_ms, next_announce_ms, attempt_deadline, retry_at;
@@ -115,6 +116,18 @@ void panel_master_cancel_cv(void)
     pthread_mutex_unlock(&mutex);
 }
 
+static bool room_target_current(const panel_hm_snapshot_t *model, int target)
+{
+    panel_room_control_input_t room;
+    panel_room_control_input(&room);
+    return panel_room_setpoint(model, &room) == target;
+}
+
+static int zone_sensor(const panel_hm_snapshot_t *model)
+{
+    return model->fields[PANEL_HM_ZONE_SENSOR].known ? (int)model->fields[PANEL_HM_ZONE_SENSOR].value : -1;
+}
+
 bool panel_master_queue_cv(const char *topic, const char *payload,
                            uint64_t deadline_ms, uint64_t mqtt_generation)
 {
@@ -127,12 +140,20 @@ bool panel_master_queue_cv(const char *topic, const char *payload,
     bool tank = !strcmp(topic, expected);
     snprintf(expected, sizeof(expected), "%s/commands/SetHeatpump", prefix);
     bool power = !strcmp(topic, expected);
-    if (mode ? (strcmp(payload, "0") && strcmp(payload, "3") && strcmp(payload, "4")) :
-        power ? (strcmp(payload, "0") && strcmp(payload, "1")) :
-        (!tank || strlen(payload) != 2 || payload[0] < '4' || payload[0] > '7' ||
-         payload[1] < '0' || payload[1] > '9' || (payload[0] == '7' && payload[1] > '5'))) return false;
+    snprintf(expected, sizeof(expected), "%s/commands/SetZ1HeatRequestTemperature", prefix);
+    bool room = !strcmp(topic, expected);
+    int target = 0;
+    if (room || tank) {
+        if (strlen(payload) != 2 || payload[0] < '0' || payload[0] > '9' ||
+            payload[1] < '0' || payload[1] > '9') return false;
+        target = (payload[0] - '0') * 10 + payload[1] - '0';
+        if (room ? !panel_room_setpoint_valid(target) : (target < 40 || target > 75)) return false;
+    } else if (mode) {
+        if (strcmp(payload, "0") && strcmp(payload, "3") && strcmp(payload, "4")) return false;
+    } else if (!power || (strcmp(payload, "0") && strcmp(payload, "1"))) return false;
     panel_hm_snapshot_t model;
     panel_heishamon_snapshot(panel_now_ms(), &model);
+    if (room && !room_target_current(&model, target)) return false;
     pthread_mutex_lock(&mutex);
     bool allowed = state.master && !pending && model.mqtt_status == PANEL_HM_LIVE &&
         model.mqtt_generation == mqtt_generation && model.fields[PANEL_HM_MODE].known && (!tank || panel_tank_write_allowed(&model));
@@ -143,6 +164,8 @@ bool panel_master_queue_cv(const char *topic, const char *payload,
         pending_session = mqtt_generation;
         pending_mode = (int)model.fields[PANEL_HM_MODE].value;
         pending_tank = tank;
+        pending_room_target = room ? target : 0;
+        pending_sensor = zone_sensor(&model);
         pending_power_known = model.fields[PANEL_HM_POWER_STATE].known;
         pending_power = (int)model.fields[PANEL_HM_POWER_STATE].value;
         pending = true;
@@ -203,6 +226,7 @@ void panel_master_tick(const char *host, int port)
     uint64_t deadline = pending_deadline, session = pending_session, generation = state.generation;
     int source_mode = pending_mode;
     bool sends_tank = pending_tank;
+    int room_target = pending_room_target, source_sensor = pending_sensor;
     bool source_power_known = pending_power_known;
     int source_power = pending_power;
     uint64_t command_revision = command_generation;
@@ -226,7 +250,8 @@ void panel_master_tick(const char *host, int port)
          * command deadline, MQTT session and ownership immediately before send. */
         if (!cancelled && now < deadline && model.mqtt_status == PANEL_HM_LIVE && model.mqtt_generation == session &&
             model.fields[PANEL_HM_MODE].known && model.fields[PANEL_HM_MODE].value == source_mode &&
-            (!sends_tank || panel_tank_write_allowed(&model)) &&
+            (sends_tank ? panel_tank_write_allowed(&model) : zone_sensor(&model) == source_sensor) &&
+            (!room_target || room_target_current(&model, room_target)) &&
             (!source_power_known || (model.fields[PANEL_HM_POWER_STATE].known && model.fields[PANEL_HM_POWER_STATE].value == source_power)) &&
             master.master && master.generation == generation && !panel_mqtt_lease_cv(topic, value))
             panel_master_stop();

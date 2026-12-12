@@ -565,10 +565,18 @@ int main(int argc, char **argv)
         snprintf(automatic_path, sizeof(automatic_path), "%s.auto.bmp", settings_screenshot);
         screenshot(display, automatic_path);
     }
+    receive("main/Z1_Sensor_Settings", "2");
+    receive("main/Z1_Heat_Request_Temp", "17");
+    refresh();
+    assert(find_text(expanded, "Panasonic room target") && find_text(expanded, "17 °C"));
+    assert(find_text(expanded, "19.0 °C"));
+    assert(lv_obj_has_flag(lv_obj_get_parent(find_text(expanded, "+1 K")), LV_OBJ_FLAG_HIDDEN));
     receive("main/Z1_Sensor_Settings", "0");
     receive("main/Heating_Mode", "0");
     receive("main/Z1_Heat_Request_Temp", "-4");
     refresh();
+    assert(find_text(expanded, "Curve shift"));
+    assert(!lv_obj_has_flag(lv_obj_get_parent(find_text(expanded, "+1 K")), LV_OBJ_FLAG_HIDDEN));
     click_text(expanded, "+1 K");
     assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+1 K")), LV_STATE_DISABLED));
     assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "-1 K")), LV_STATE_DISABLED));

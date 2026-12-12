@@ -5,6 +5,7 @@
 typedef enum {
     PANEL_CV_COMFORT, PANEL_CV_EFFICIENCY, PANEL_CV_QUIET, PANEL_CV_POWERFUL,
     PANEL_CV_SHIFT, PANEL_CV_HEATING, PANEL_CV_TANK_TARGET, PANEL_CV_POWER,
+    PANEL_CV_ROOM_TARGET,
 } panel_cv_action_t;
 typedef struct {
     bool available, busy, cv_busy, room_control, curve_pending, tank_control;

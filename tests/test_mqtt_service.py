@@ -495,7 +495,7 @@ class ServiceTests(unittest.TestCase):
     def test_automatic_room_control_only_publishes_from_current_master(self):
         external = self.start_broker()
         observer, commands = self.connect(external)
-        for topic, value in [('Operating_Mode_State', '4'), ('Heatpump_State', '1'),
+        for topic, value in [('Z1_Sensor_Settings', '0'), ('Operating_Mode_State', '4'), ('Heatpump_State', '1'),
                              ('Defrosting_State', '0'), ('Error', 'No error')]:
             self.feedback(observer, 'main/' + topic, value)
         sensor = 'sensors/service_room/temperature'
@@ -519,6 +519,31 @@ class ServiceTests(unittest.TestCase):
         command = 'TX COMMAND topic="service_test/commands/SetOperationMode"'
         self.assertEqual(self.service_logs[first.pid].read_text().count(command), 1)
         self.assertEqual(self.service_logs[second.pid].read_text().count(command), 1)
+
+    def test_internal_thermostat_uses_only_zone_setpoints(self):
+        external = self.start_broker()
+        observer, commands = self.connect(external)
+        for topic, value in (("Z1_Sensor_Settings", "2"), ("Z1_Heat_Request_Temp", "20"),
+                             ("Operating_Mode_State", "4"), ("Heatpump_State", "1"), ("Defrosting_State", "0")):
+            self.feedback(observer, "main/" + topic, value)
+        sensor = "sensors/service_room/temperature"
+        self.path.with_suffix(".conf.mqtt").write_text(f"aquarea-settings-v1\nmqtt=external 127.0.0.1:{external}\n")
+        self.path.with_suffix(".conf.room").write_text(f"aquarea-settings-v1\nroom_sensor={sensor}\n")
+        self.path.with_suffix(".conf.target").write_text("aquarea-settings-v1\nroom_target=205\n")
+        service = self.start_service()
+        self.until(lambda: self.command(service)["master"])
+        for temperature, expected in (("20.4", "23"), ("20.5", "19")):
+            observer.publish(sensor, temperature, qos=1).wait_for_publish(3)
+            message = commands.get(timeout=3)
+            self.assertEqual((message.topic, message.payload, message.qos, message.retain),
+                             ("service_test/commands/SetZ1HeatRequestTemperature", expected.encode(), 0, False))
+            self.assertTrue(self.command(service)["busy"])
+            self.feedback(observer, "main/Z1_Heat_Request_Temp", expected)
+            self.until(lambda: "Confirmed" in self.command(service)["message"])
+            self.assertEqual(self.command(service)["target"], 20.5)
+        observer.publish(sensor, "20.6", qos=1).wait_for_publish(3)
+        time.sleep(.3)
+        self.assertTrue(commands.empty())
 
     def test_single_internal_panel_becomes_master_after_listener_is_ready(self):
         service = self.start_service()

@@ -19,7 +19,14 @@ HARNESS = r'''
 static uint64_t now_ms = 100;
 static bool ready, healthy = true;
 static int starts, sends;
-static int reported_mode = 3;
+static int reported_mode = 3, sensor = 0;
+static float measured = 20.4f;
+void panel_room_control_input(panel_room_control_input_t *input) {
+    *input = (panel_room_control_input_t){
+        .temperature = {.known = true, .value = measured},
+        .target = {.known = true, .value = 20.5f}
+    };
+}
 static int reported_power = 1;
 static bool defrost;
 static const char *expected_payload = "3", *expected_command = "pump/commands/SetOperationMode";
@@ -45,6 +52,8 @@ bool panel_mqtt_lease_announce(void) { if (slow_announcement) now_ms += 16000; i
 void panel_heishamon_snapshot(uint64_t now, panel_hm_snapshot_t *state) {
     (void)now; memset(state, 0, sizeof(*state)); state->mqtt_generation = session;
     state->mqtt_status = mqtt_live ? PANEL_HM_LIVE : PANEL_HM_UNAVAILABLE;
+    state->fields[PANEL_HM_ZONE_SENSOR] = (panel_hm_reading_t){.known=true, .value=sensor};
+    state->fields[PANEL_HM_ZONE_REQUEST] = (panel_hm_reading_t){.known=true, .value=20};
     state->fields[PANEL_HM_MODE].known = true;
     state->fields[PANEL_HM_MODE].value = reported_mode;
     state->fields[PANEL_HM_POWER_STATE].known = true;
@@ -141,6 +150,22 @@ int main(int argc, char **argv) {
     assert(panel_master_queue_cv(expected_command, "0", now_ms + 15000, session));
     reported_power = 0;
     panel_master_tick("fixture", 1883); assert(sends == 3); // External power change cancels pending command.
+    expected_command = "pump/commands/SetZ1HeatRequestTemperature"; expected_payload = "23";
+    reported_power = 1;
+    assert(!panel_master_queue_cv(expected_command, "23", now_ms+15000, session));
+    sensor = 2;
+    assert(!panel_master_queue_cv(expected_command, "19", now_ms+15000, session));
+    assert(!panel_master_queue_cv(expected_command, "23.5", now_ms+15000, session));
+    assert(panel_master_queue_cv(expected_command, "23", now_ms+15000, session));
+    sensor = 0;
+    panel_master_tick("fixture", 1883); assert(sends == 3);
+    sensor = 2;
+    assert(panel_master_queue_cv(expected_command, "23", now_ms+15000, session));
+    measured = 20.5f;
+    panel_master_tick("fixture", 1883); assert(sends == 3);
+    expected_payload = "19";
+    assert(panel_master_queue_cv(expected_command, "19", now_ms+15000, session));
+    panel_master_tick("fixture", 1883); assert(sends == 4);
     uint64_t generation = state.generation;
     panel_master_stop();
     char own[48]; snprintf(own, sizeof(own), "online %s", state.self);
@@ -162,6 +187,6 @@ with tempfile.TemporaryDirectory(prefix='aquarea-master-test-') as temporary:
     subprocess.run([*shlex.split(os.environ.get('HOST_CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
         '-Dclock_gettime=aquarea_test_clock', '-Wall', '-Wextra', '-Werror', '-pthread',
         '-fsanitize=address,undefined', '-I', str(ROOT / 'main'), str(ROOT / 'main/panel_master.c'),
-        str(directory / 'test.c'), '-o', str(binary)], check=True)
+        str(directory / 'test.c'), '-lm', '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, timeout=5)
     subprocess.run([str(binary), 'initial-connect-retry'], check=True, timeout=5)

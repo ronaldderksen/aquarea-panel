@@ -318,16 +318,34 @@ With None selected, changes remain local. Selecting a topic or loading saved
 preferences does not publish an initial value; only explicit local target edits
 publish. Incoming target values remain in RAM and can replace a local edit.
 
-With a valid room sensor and target, the panel turns space heating on below
-the target and off above it. At the target it keeps the current state. Tank
-operation stays unchanged. Selecting **CV Off** manually pauses room regulation
-until you select **CV On** again.
+With a valid room sensor and target, the master panel uses the zone 1 sensor
+setting reported by the heat pump. Check **Heat pump details** before enabling
+room control. The panel does not change the Panasonic installer setting.
 
-If the tank is already off, automatic room control can turn the pump off and
-resume heating after its own confirmed shutdown. This requires the same MQTT
-session and uninterrupted master ownership. Switching the tank off manually
-does not give room control permission to restart the pump. Automatic room
-control leaves cooling and Auto modes unchanged.
+- **Internal thermostat**. Leave space heating enabled on the Panasonic.
+  Below the panel target, the panel requests the target plus 2 °C. At or above
+  the target, it requests the target minus 2 °C. The comparison uses the exact
+  panel target. Only the Panasonic request rounds up to whole degrees.
+  At a 20.5 °C target, a reading of 20.4 °C requests 23 °C and a reading of
+  20.5 °C requests 19 °C. The CV page shows the reported **Panasonic room
+  target** separately. The panel keeps displaying your original 20.5 °C.
+  This automatic control leaves pump power, operating mode and tank settings
+  unchanged. The Panasonic uses its own sensor to decide whether to heat.
+- **Water temperature**. The panel turns space heating on below the target
+  and off above it. At the target it keeps the current state. If the tank is
+  already off, it can turn the pump off and resume heating after its own
+  confirmed shutdown within the same MQTT session and master ownership.
+- **External thermostat**, **Room thermistor** or unknown sensor. The panel
+  suspends automatic room control.
+
+Internal thermostat control requires Heat or Heat + Tank and a reported
+Panasonic room target of 10–30 °C. Requests outside this range are skipped.
+Select **None** under **Room temperature sensor** to stop automatic requests.
+The last Panasonic setting can remain in effect if the panel stops sending
+requests. Check the target on the controller when switching control methods.
+
+Selecting **CV Off** manually pauses room regulation until you select **CV On**
+again. Automatic room control leaves cooling and Auto modes unchanged.
 
 The controller needs fresh MQTT feedback, a supported operating mode, known
 power and defrost states, and no active defrost or known fault. Missing room

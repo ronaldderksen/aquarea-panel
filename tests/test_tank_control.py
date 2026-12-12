@@ -92,6 +92,7 @@ static void function_case(const char *name) {
 int main(int argc, char **argv) {
     assert(argc==2); const char *scenario=argv[1];
     assert(panel_heishamon_configure("pump",360000)); panel_tank_goal_restore(55,true);
+    feedback("Z1_Sensor_Settings","0");
     feedback("Operating_Mode_State","3"); feedback("DHW_Temp","54"); feedback("DHW_Target_Temp","55");
     feedback("DHW_Heat_Delta","-8"); feedback("Heatpump_State","1"); feedback("Defrosting_State","0");
     feedback("ThreeWay_Valve_State","0"); feedback("Compressor_Freq","0"); tick(); assert(sends==0);

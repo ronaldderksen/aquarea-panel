@@ -7,6 +7,7 @@
 #include "panel_time.h"
 #include "panel_settings.h"
 #include "panel_control.h"
+#include "panel_room.h"
 #include "panel_master.h"
 #include <stdio.h>
 #include <inttypes.h>
@@ -41,7 +42,7 @@ static lv_obj_t *mqtt_message, *mqtt_keyboard, *mqtt_description;
 static lv_obj_t *settings_icon;
 static lv_obj_t *cv_overlay, *cv_message, *cv_command_message, *cv_heating_caption;
 static bool cv_target_save_failed, tank_target_save_failed;
-static lv_obj_t *cv_control_values[5];
+static lv_obj_t *cv_control_values[5], *cv_request_caption;
 static struct {
     lv_obj_t *button;
     panel_cv_action_t action;
@@ -420,7 +421,7 @@ static void open_cv(lv_event_t *event)
         cv_control_button(quiet_card, quiet[i], 16 + i * 77, 62, 69, 52, PANEL_CV_QUIET, i);
     }
     lv_obj_t *curve = box(cv_overlay, 24, 568, 672, 86, CARD, 24);
-    label(curve, "Curve shift", 20, 14, small_font(), MUTED);
+    cv_request_caption = label(curve, "Curve shift", 20, 14, small_font(), MUTED);
     cv_control_values[4] = label(curve, "--", 20, 40, body_font(), HEAT);
     cv_control_button(curve, "-1 K", 384, 18, 120, 50, PANEL_CV_SHIFT, -1);
     cv_control_button(curve, "+1 K", 520, 18, 132, 50, PANEL_CV_SHIFT, 1);
@@ -1113,6 +1114,8 @@ static void refresh(lv_timer_t *timer)
         lv_arc_set_value(expanded_cv.arc, lv_arc_get_value(thermostats[0].arc));
         lv_obj_set_style_arc_opa(expanded_cv.arc, lv_obj_get_style_arc_opa(thermostats[0].arc, LV_PART_INDICATOR), LV_PART_INDICATOR);
         set_text(cv_heating_caption, "Space heating");
+        bool thermostat = panel_internal_thermostat(&state);
+        set_text(cv_request_caption, thermostat ? "Panasonic room target" : "Curve shift");
         if (*command.message) set_text(cv_command_message, command.message);
         const panel_hm_field_t control_fields[] = {PANEL_HM_MODE, PANEL_HM_HEATING_CONTROL,
             PANEL_HM_POWERFUL, PANEL_HM_QUIET, PANEL_HM_ZONE_REQUEST};
@@ -1124,6 +1127,11 @@ static void refresh(lv_timer_t *timer)
             else if (i == 1) snprintf(text, sizeof(text), "%s", reading.value == 0 ? "Comfort" : "Efficiency");
             else if (i == 2) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "%d min", (int)reading.value * 30);
             else if (i == 3) snprintf(text, sizeof(text), reading.value == 0 ? "Off" : "Level %d", (int)reading.value);
+            else if (thermostat) {
+                if (panel_room_setpoint_valid((int)reading.value))
+                    snprintf(text, sizeof(text), "%.0f °C", (double)reading.value);
+                else snprintf(text, sizeof(text), "--");
+            }
             else if (state.curve_correction.known && command.curve_pending)
                 snprintf(text, sizeof(text), "%+.0f K / set %+d K", (double)state.curve_correction.value, command.curve_target);
             else if (state.curve_correction.known) snprintf(text, sizeof(text), "%+.0f K", (double)state.curve_correction.value);
@@ -1134,6 +1142,10 @@ static void refresh(lv_timer_t *timer)
             panel_cv_action_t action = cv_buttons[i].action;
             panel_hm_field_t parameter = action == PANEL_CV_QUIET ? PANEL_HM_QUIET : action == PANEL_CV_POWERFUL ? PANEL_HM_POWERFUL :
                 action == PANEL_CV_SHIFT ? PANEL_HM_ZONE_REQUEST : PANEL_HM_HEATING_CONTROL;
+            if (action == PANEL_CV_SHIFT) {
+                if (thermostat) lv_obj_add_flag(cv_buttons[i].button, LV_OBJ_FLAG_HIDDEN);
+                else lv_obj_remove_flag(cv_buttons[i].button, LV_OBJ_FLAG_HIDDEN);
+            }
             bool enabled = command.available && (!command.busy || action == PANEL_CV_SHIFT) &&
                 state.mqtt_status == PANEL_HM_LIVE && field[parameter].known;
             if (action == PANEL_CV_SHIFT) enabled &= state.curve_correction.known &&

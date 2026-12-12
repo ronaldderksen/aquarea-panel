@@ -1,5 +1,21 @@
 # Aquarea Panel — development guidelines
 
+## Zone 1 internal thermostat — December 12, 2026
+
+- Automatic room control requires known TOP111. Water (0) keeps the existing
+  mode/power logic. Internal thermostat (2) uses only SetZ1HeatRequestTemperature
+  on the master connection, with fresh matching MQTT TOP27 confirmation.
+  External thermostat (1), thermistor (3) and unknown suspend automation.
+- Compare the selected sensor with the unrounded effective UI target. Request
+  ceil(target + 2) below it and ceil(target - 2) at equality or above. Never
+  copy TOP27 into the UI target or use TOP33 as the selected MQTT sensor.
+  Recheck demand and pump conditions before dispatch. Preserve manual controls.
+- The 10–30 °C room range follows the heating limits in
+  [the HeishaMon Home Assistant integration](https://github.com/kamaradclimber/heishamon-homeassistant/blob/main/custom_components/aquarea/climate.py).
+  Reject missing or out-of-range feedback and computed values. Confirm the
+  actual TOP27 semantics and limits on the installed model before relying on
+  this behavior. Host simulations cannot establish pump compatibility.
+
 ## Control and settings review — December 12, 2026
 
 - Configure HeishaMon before loading preferences on all platforms. Configuration
