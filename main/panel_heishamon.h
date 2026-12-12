@@ -141,3 +141,4 @@ uint64_t panel_heishamon_mqtt_revision(panel_hm_field_t field, int expected, boo
 
 /* Configured local command topic; no broker/proxy address belongs in the model. */
 bool panel_heishamon_command_topic(const char *command, char *topic, size_t capacity);
+bool panel_heishamon_prefix(char *output, size_t capacity);

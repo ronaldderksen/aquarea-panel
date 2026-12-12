@@ -141,6 +141,16 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 2.0.20~9
+  espressif/mqtt:
+    component_hash: fb18bc3b65aa8c94693a9811ffc322cca8a65d92d5ec84983d3e385080e3969c
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.1.0
   espressif/sock_utils:
     component_hash: b2e5cafc60dfefd05720ababb9fca0dfe2830fb9d71f97e5336de36a84c591c9
     dependencies:
@@ -206,9 +216,10 @@ direct_dependencies:
 - espressif/cjson
 - espressif/esp_lvgl_port
 - espressif/mosquitto
+- espressif/mqtt
 - idf
 - lvgl/lvgl
 - waveshare/esp32_s3_touch_lcd_4b
-manifest_hash: d5890e54a9aa372c3803d27c3736442aa4d13826a11bc4bd65ba320dbfab9f8c
+manifest_hash: c2ffef79abad5ec368e3aa06725fa9a1fcea2f7d8585908260d7c92812409a6c
 target: esp32s3
 version: 3.0.0

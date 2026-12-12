@@ -72,6 +72,15 @@ bool panel_settings_normalize_host(const char *input, char *output, size_t capac
 
 void panel_settings_init(void)
 {
+    char mqtt[144] = "", mqtt_host[PANEL_SETTINGS_HOST_MAX + 1];
+    int mqtt_port;
+    bool mqtt_loaded = panel_settings_mqtt_load(mqtt, sizeof(mqtt));
+    bool mqtt_external = !strncmp(mqtt, "external ", 9);
+    const char *mqtt_address = mqtt_external ? mqtt + 9 :
+        !strncmp(mqtt, "internal ", 9) ? mqtt + 9 : "";
+    bool mqtt_valid = mqtt_loaded && (!*mqtt || !strncmp(mqtt, "internal ", 9) || mqtt_external) &&
+        ((!*mqtt_address && !mqtt_external) ||
+         panel_settings_mqtt_address(mqtt_address, mqtt_host, sizeof(mqtt_host), &mqtt_port));
     char target_text[16] = "";
     int target = 0;
     bool target_valid = panel_settings_target_load(target_text, sizeof(target_text)) && *target_text;
@@ -93,6 +102,10 @@ void panel_settings_init(void)
     bool valid = panel_settings_normalize_host(stored, normalized, sizeof(normalized));
     pthread_mutex_lock(&mutex);
     memset(&state, 0, sizeof(state));
+    /* A corrupt external configuration must not silently enable a listener. */
+    state.mqtt_external = !mqtt_valid || mqtt_external;
+    if (mqtt_valid) strcpy(state.mqtt_address, mqtt_address);
+    state.mqtt_revision = 1;
     state.room_target_set = target_valid;
     state.room_target_tenths = target_valid ? target : 0;
     panel_heishamon_clear_http();
@@ -103,6 +116,53 @@ void panel_settings_init(void)
     requested = *state.host != 0;
     ++generation;
     pthread_mutex_unlock(&mutex);
+}
+
+bool panel_settings_mqtt_address(const char *input, char *host, size_t capacity, int *port)
+{
+    if (!input || !host || !capacity || !port) return false;
+    while (isspace((unsigned char)*input)) ++input;
+    if (!strncmp(input, "mqtt://", 7)) input += 7;
+    if (strstr(input, "://") || strchr(input, '/') || strchr(input, '@')) return false;
+    char normalized[PANEL_SETTINGS_HOST_MAX + 1];
+    if (!panel_settings_normalize_host(input, normalized, sizeof(normalized)) || !*normalized) return false;
+    char *start = normalized, *separator;
+    if (*start == '[') {
+        char *end = strchr(start, ']');
+        separator = end[1] ? end + 1 : NULL;
+        *end = 0;
+        ++start;
+    } else separator = strchr(start, ':');
+    *port = separator ? atoi(separator + 1) : 1883;
+    if (separator) *separator = 0;
+    if (strlen(start) >= capacity) return false;
+    strcpy(host, start);
+    return true;
+}
+
+bool panel_settings_save_mqtt(bool external, const char *address)
+{
+    if (!address) return false;
+    char host[PANEL_SETTINGS_HOST_MAX + 1], normalized[PANEL_SETTINGS_HOST_MAX + 1] = "";
+    int port;
+    if (*address) {
+        if (!panel_settings_mqtt_address(address, host, sizeof(host), &port)) return false;
+        int length = snprintf(normalized, sizeof(normalized), strchr(host, ':') ? "[%s]:%d" : "%s:%d", host, port);
+        if (length <= 0 || (size_t)length >= sizeof(normalized)) return false;
+    } else if (external) return false;
+    char stored[144];
+    snprintf(stored, sizeof(stored), "%s %s", external ? "external" : "internal", normalized);
+    if (!panel_settings_mqtt_save(stored)) return false;
+    pthread_mutex_lock(&mutex);
+    bool changed = state.mqtt_external != external || (external && strcmp(state.mqtt_address, normalized));
+    state.mqtt_external = external;
+    strcpy(state.mqtt_address, normalized);
+    if (changed) {
+        ++state.mqtt_revision;
+        panel_heishamon_transport_lost();
+    }
+    pthread_mutex_unlock(&mutex);
+    return true;
 }
 
 bool panel_settings_save_target_topic(const char *topic)

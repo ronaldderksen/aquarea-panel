@@ -87,6 +87,7 @@ class ControlTest(unittest.TestCase):
             "-I", str(ROOT / "targets/desktop/mosquitto/compat"), str(source),
             *(str(ROOT / "main" / name) for name in ("panel_control.c", "panel_heishamon.c", "panel_mqtt_broker.c")),
             str(DESKTOP / "mosquitto/libaquarea_mosquitto.a"), "-lm",
+            str(ROOT / "tests/panel_master_stub.c"), "-DPANEL_MASTER_STUB_PUBLISH",
             "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections",
             "-o", str(cls.binary),
         ], check=True)

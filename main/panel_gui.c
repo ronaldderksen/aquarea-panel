@@ -7,6 +7,7 @@
 #include "panel_time.h"
 #include "panel_settings.h"
 #include "panel_control.h"
+#include "panel_master.h"
 #include <stdio.h>
 #include <inttypes.h>
 #include <math.h>
@@ -30,6 +31,9 @@ static lv_obj_t *metric_values[3], *connection_label[2], *connection_dot[2], *fa
 static lv_obj_t *compressor_label, *power_label;
 static lv_obj_t *settings_host, *settings_message, *settings_keyboard, *settings_sensor, *settings_target;
 static lv_obj_t *settings_confirm;
+static lv_obj_t *mqtt_overlay, *mqtt_mode, *mqtt_address, *mqtt_address_label;
+static lv_obj_t *mqtt_message, *mqtt_keyboard, *mqtt_description;
+static lv_obj_t *settings_icon, *cv_role, *mqtt_role;
 static lv_obj_t *cv_overlay, *cv_message, *cv_command_message, *cv_heating_caption;
 static bool cv_target_save_failed;
 static lv_obj_t *cv_control_values[5];
@@ -145,6 +149,7 @@ static void cv_close(lv_event_t *event)
     (void)event;
     if (cv_overlay) lv_obj_delete(cv_overlay);
     cv_overlay = cv_message = cv_command_message = cv_heating_caption = NULL;
+    cv_role = NULL;
     memset(&expanded_cv, 0, sizeof(expanded_cv));
 }
 
@@ -213,6 +218,7 @@ static void open_cv(lv_event_t *event)
     (void)event;
     if (cv_overlay || settings_overlay || details_overlay) return;
     cv_overlay = box(lv_screen_active(), 0, 0, 720, 720, BG, 0);
+    cv_role = label(cv_overlay, "", 24, 28, small_font(), MUTED);
     lv_obj_add_flag(cv_overlay, LV_OBJ_FLAG_CLICKABLE);
     /* A fixed square layout keeps every action visible on both displays. */
     lv_obj_t *back = box(cv_overlay, 604, 14, 92, 48, BG, 12);
@@ -299,6 +305,9 @@ static void close_settings(lv_event_t *event)
         settings_overlay = NULL;
         settings_confirm = NULL;
         settings_host = settings_message = settings_keyboard = settings_sensor = settings_target = NULL;
+        mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
+        mqtt_message = mqtt_keyboard = mqtt_description = NULL;
+        mqtt_role = NULL;
     }
 }
 
@@ -421,6 +430,178 @@ static void reload_settings(lv_event_t *event)
     hide_keyboard(NULL);
 }
 
+static void mqtt_hide_keyboard(lv_event_t *event)
+{
+    (void)event;
+    if (mqtt_keyboard) lv_obj_add_flag(mqtt_keyboard, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void mqtt_edit_address(lv_event_t *event)
+{
+    (void)event;
+    lv_keyboard_set_textarea(mqtt_keyboard, mqtt_address);
+    lv_obj_remove_flag(mqtt_keyboard, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void mqtt_mode_changed(lv_event_t *event)
+{
+    (void)event;
+    bool external = lv_dropdown_get_selected(mqtt_mode) == 1;
+    if (external) {
+        lv_obj_remove_flag(mqtt_address_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(mqtt_address, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(mqtt_address_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(mqtt_address, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_label_set_text(mqtt_description, external ? "The internal broker stops when you save." :
+                      "HeishaMon connects directly to this panel.");
+    lv_label_set_text(mqtt_message, "");
+    mqtt_hide_keyboard(NULL);
+}
+
+static bool mqtt_store(void)
+{
+    bool external = lv_dropdown_get_selected(mqtt_mode) == 1;
+    const char *address = lv_textarea_get_text(mqtt_address);
+    char host[PANEL_SETTINGS_HOST_MAX + 1];
+    int port;
+    bool valid_address = panel_settings_mqtt_address(address, host, sizeof(host), &port);
+    if (external && !valid_address) {
+        lv_label_set_text(mqtt_message, "Enter a broker IP address or hostname, optionally with :port");
+        return false;
+    }
+    if (!external && !valid_address) address = "";
+    if (!panel_settings_save_mqtt(external, address)) {
+        lv_label_set_text(mqtt_message, "Cannot save MQTT settings; check storage and try again");
+        return false;
+    }
+    panel_settings_snapshot_t settings;
+    panel_settings_snapshot(&settings);
+    lv_textarea_set_text(mqtt_address, settings.mqtt_address);
+    lv_label_set_text(mqtt_message, "Saved");
+    mqtt_hide_keyboard(NULL);
+    return true;
+}
+
+static void mqtt_save(lv_event_t *event) { (void)event; mqtt_store(); }
+
+static void mqtt_close(lv_event_t *event)
+{
+    (void)event;
+    if (mqtt_overlay) lv_obj_delete(mqtt_overlay);
+    mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
+    mqtt_message = mqtt_keyboard = mqtt_description = NULL;
+    mqtt_role = NULL;
+    settings_confirm = NULL;
+}
+
+static void mqtt_save_and_leave(lv_event_t *event)
+{
+    keep_editing(event);
+    if (mqtt_store()) mqtt_close(NULL);
+}
+
+static void mqtt_leave(lv_event_t *event)
+{
+    (void)event;
+    if (settings_confirm) return;
+    panel_settings_snapshot_t settings;
+    panel_settings_snapshot(&settings);
+    if (settings.mqtt_external == (lv_dropdown_get_selected(mqtt_mode) == 1) &&
+        !strcmp(settings.mqtt_address, lv_textarea_get_text(mqtt_address))) {
+        mqtt_close(NULL);
+        return;
+    }
+    mqtt_hide_keyboard(NULL);
+    lv_dropdown_close(mqtt_mode);
+    settings_confirm = box(mqtt_overlay, 0, 0, 720, 720, BG, 0);
+    lv_obj_add_flag(settings_confirm, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *dialog = box(settings_confirm, 48, 172, 624, 386, CARD, 20);
+    label(dialog, "Unsaved changes", 24, 24, body_font(), TEXT);
+    label(dialog, "Save your changes before leaving?", 24, 66, small_font(), MUTED);
+    const char *names[] = {"Save and leave", "Discard changes", "Keep editing"};
+    lv_event_cb_t callbacks[] = {mqtt_save_and_leave, mqtt_close, keep_editing};
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *button = box(dialog, 24, 118 + i * 82, 576, 64, BORDER, 14);
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(button, callbacks[i], LV_EVENT_CLICKED, NULL);
+        lv_obj_center(label(button, names[i], 0, 0, body_font(), TEXT));
+        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
+    }
+}
+
+static void open_mqtt_settings(lv_event_t *event)
+{
+    (void)event;
+    if (mqtt_overlay || settings_confirm) return;
+    hide_keyboard(NULL);
+    mqtt_overlay = box(settings_overlay, 0, 0, 720, 720, BG, 0);
+    lv_obj_add_flag(mqtt_overlay, LV_OBJ_FLAG_CLICKABLE);
+    label(mqtt_overlay, "MQTT settings", 32, 38,
+          compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
+    label(mqtt_overlay, "Connection", 32, 130, body_font(), WATER);
+    mqtt_mode = lv_dropdown_create(mqtt_overlay);
+    lv_obj_set_pos(mqtt_mode, px(32), px(174));
+    lv_obj_set_size(mqtt_mode, px(656), px(64));
+    lv_dropdown_set_options(mqtt_mode, "Internal broker\nExternal broker");
+    lv_obj_set_style_text_font(mqtt_mode, body_font(), 0);
+    lv_obj_set_style_text_color(mqtt_mode, lv_color_hex(TEXT), 0);
+    lv_obj_set_style_bg_color(mqtt_mode, lv_color_hex(CARD), 0);
+    lv_obj_set_style_border_color(mqtt_mode, lv_color_hex(BORDER), 0);
+    lv_obj_t *list = lv_dropdown_get_list(mqtt_mode);
+    lv_obj_set_style_text_font(list, body_font(), 0);
+    lv_obj_set_style_text_color(list, lv_color_hex(TEXT), 0);
+    lv_obj_set_style_bg_color(list, lv_color_hex(CARD), 0);
+    mqtt_address_label = label(mqtt_overlay, "Broker IP / hostname", 32, 278, body_font(), WATER);
+    mqtt_address = lv_textarea_create(mqtt_overlay);
+    lv_obj_set_pos(mqtt_address, px(32), px(322));
+    lv_obj_set_size(mqtt_address, px(656), px(64));
+    lv_textarea_set_one_line(mqtt_address, true);
+    lv_textarea_set_max_length(mqtt_address, PANEL_SETTINGS_HOST_MAX);
+    lv_textarea_set_placeholder_text(mqtt_address, "e.g. 192.0.2.10:1883");
+    lv_obj_set_style_text_font(mqtt_address, body_font(), 0);
+    lv_obj_set_style_text_color(mqtt_address, lv_color_hex(TEXT), 0);
+    lv_obj_set_style_bg_color(mqtt_address, lv_color_hex(CARD), 0);
+    lv_obj_set_style_border_color(mqtt_address, lv_color_hex(BORDER), 0);
+    mqtt_description = label(mqtt_overlay, "", 32, 426, body_font(), MUTED);
+    lv_obj_set_width(mqtt_description, px(656));
+    lv_label_set_long_mode(mqtt_description, LV_LABEL_LONG_WRAP);
+    mqtt_role = label(mqtt_overlay, "", 32, 480, small_font(), MUTED);
+    mqtt_message = label(mqtt_overlay, "", 32, 552, small_font(), MUTED);
+    lv_obj_set_width(mqtt_message, px(656));
+    lv_label_set_long_mode(mqtt_message, LV_LABEL_LONG_WRAP);
+    const char *names[] = {"Save", "Back to settings"};
+    lv_event_cb_t callbacks[] = {mqtt_save, mqtt_leave};
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t *button = box(mqtt_overlay, 32 + 338 * i, 630, 318, 58, BORDER, 14);
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(button, callbacks[i], LV_EVENT_CLICKED, NULL);
+        lv_obj_center(label(button, names[i], 0, 0, body_font(), TEXT));
+        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
+    }
+    mqtt_keyboard = lv_keyboard_create(mqtt_overlay);
+    lv_obj_set_size(mqtt_keyboard, px(720), px(310));
+    lv_obj_align(mqtt_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_keyboard_set_textarea(mqtt_keyboard, mqtt_address);
+    lv_obj_set_style_text_font(mqtt_keyboard, small_font(), 0);
+    lv_obj_add_event_cb(mqtt_keyboard, mqtt_hide_keyboard, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(mqtt_keyboard, mqtt_hide_keyboard, LV_EVENT_CANCEL, NULL);
+    lv_obj_add_event_cb(mqtt_address, mqtt_edit_address, LV_EVENT_FOCUSED, NULL);
+    lv_obj_add_event_cb(mqtt_address, mqtt_edit_address, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(mqtt_mode, mqtt_mode_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    if (lv_group_get_default()) {
+        lv_group_add_obj(lv_group_get_default(), mqtt_mode);
+        lv_group_add_obj(lv_group_get_default(), mqtt_address);
+    }
+    panel_settings_snapshot_t settings;
+    panel_settings_snapshot(&settings);
+    lv_dropdown_set_selected(mqtt_mode, settings.mqtt_external ? 1 : 0);
+    lv_textarea_set_text(mqtt_address, settings.mqtt_address);
+    mqtt_mode_changed(NULL);
+    refresh(NULL);
+}
+
 static void open_settings(lv_event_t *event)
 {
     (void)event;
@@ -429,6 +610,11 @@ static void open_settings(lv_event_t *event)
     lv_obj_add_flag(settings_overlay, LV_OBJ_FLAG_CLICKABLE);
     label(settings_overlay, "Settings", 32, 38,
           compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
+    lv_obj_t *mqtt = box(settings_overlay, 520, 30, 168, 52, CARD, 14);
+    lv_obj_add_flag(mqtt, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(mqtt, open_mqtt_settings, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(label(mqtt, "MQTT", 0, 0, body_font(), TEXT));
+    if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), mqtt);
     label(settings_overlay, "HeishaMon IP / hostname", 32, 112, body_font(), WATER);
     settings_host = lv_textarea_create(settings_overlay);
     lv_obj_set_pos(settings_host, px(32), px(154));
@@ -724,6 +910,15 @@ static void refresh(lv_timer_t *timer)
     panel_heishamon_snapshot(panel_now_ms(), &state);
     const panel_hm_reading_t *field = state.fields;
     char text[128];
+    panel_master_snapshot_t master;
+    panel_master_snapshot(&master);
+    if (settings_icon) lv_obj_set_style_text_color(settings_icon, lv_color_hex(master.master ? HEAT : TEXT), 0);
+    if (cv_role) set_text(cv_role, master.master ? "CV master" : "CV follower");
+    if (mqtt_role) {
+        snprintf(text, sizeof(text), "CV master: %.8s\nThis panel: %.8s", *master.owner ? master.owner : "waiting", master.self);
+        set_text(mqtt_role, text);
+        lv_obj_set_style_text_color(mqtt_role, lv_color_hex(master.master ? HEAT : MUTED), 0);
+    }
     refresh_sensor_options();
     panel_room_control_input_t room;
     panel_room_control_input(&room);
@@ -790,7 +985,7 @@ static void refresh(lv_timer_t *timer)
                 action == PANEL_CV_QUIET ? PANEL_HM_QUIET : action == PANEL_CV_POWERFUL ? PANEL_HM_POWERFUL :
                 action == PANEL_CV_SHIFT ? PANEL_HM_ZONE_REQUEST : PANEL_HM_HEATING_CONTROL;
             bool enabled = command.available && (!command.busy || action == PANEL_CV_SHIFT) && state.mqtt_status == PANEL_HM_LIVE && field[parameter].known;
-            if (action == PANEL_CV_HEATING) enabled &= !command.room_control &&
+            if (action == PANEL_CV_HEATING) enabled &= master.master && !command.room_control &&
                 (field[PANEL_HM_MODE].value == 3 || field[PANEL_HM_MODE].value == 4);
             if (action == PANEL_CV_SHIFT) enabled &= state.curve_correction.known &&
                 field[PANEL_HM_ZONE_SENSOR].known && field[PANEL_HM_ZONE_SENSOR].value == 0 &&
@@ -853,6 +1048,9 @@ static void screen_deleted(lv_event_t *event)
     memset(&expanded_cv, 0, sizeof(expanded_cv));
     settings_overlay = NULL;
     settings_confirm = NULL;
+    mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
+    mqtt_message = mqtt_keyboard = mqtt_description = NULL;
+    settings_icon = cv_role = mqtt_role = NULL;
     settings_host = settings_message = settings_keyboard = settings_sensor = settings_target = NULL;
     details_overlay = NULL;
     details_status = NULL;
@@ -867,6 +1065,9 @@ void panel_gui_start(void)
     memset(&expanded_cv, 0, sizeof(expanded_cv));
     settings_overlay = NULL;
     settings_confirm = NULL;
+    mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
+    mqtt_message = mqtt_keyboard = mqtt_description = NULL;
+    settings_icon = cv_role = mqtt_role = NULL;
     settings_host = settings_message = settings_keyboard = settings_sensor = settings_target = NULL;
     details_overlay = NULL;
     details_status = NULL;
@@ -893,6 +1094,7 @@ void panel_gui_start(void)
     lv_obj_t *gear = label(settings, LV_SYMBOL_SETTINGS, 0, 0,
                           compact ? &lv_font_montserrat_20 : &lv_font_montserrat_26, TEXT);
     lv_obj_center(gear);
+    settings_icon = gear;
 
     fault_label = label(screen, "", 32, 104, small_font(), 0xF18B86);
     compressor_label = label(screen, "Compressor -- Hz", 32, 130, small_font(), MUTED);

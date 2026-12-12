@@ -15,6 +15,6 @@ bool panel_control_request(panel_cv_action_t action, int value);
 /* Relative edits accumulate against the latest requested value, not old feedback. */
 bool panel_control_adjust_curve(int step);
 void panel_control_snapshot(panel_cv_command_snapshot_t *snapshot);
-/* Broker-thread lifecycle hooks. */
+/* Serialized MQTT worker hooks, shared by internal broker and external client. */
 void panel_control_broker_tick(void);
 void panel_control_broker_stopped(void);

@@ -1,6 +1,12 @@
 #include "panel_mqtt_tick.h"
 
 static void (*broker_tick)(void);
+static bool (*external_publish)(const char *, const char *, bool);
+
+void panel_mqtt_set_publisher(bool (*publish)(const char *, const char *, bool))
+{
+    external_publish = publish;
+}
 
 void panel_mqtt_set_tick(void (*callback)(void))
 {
@@ -18,7 +24,7 @@ void __wrap_plugin__handle_tick(void)
 #include <stdlib.h>
 #include <string.h>
 
-static bool publish(const char *topic, const char *payload, bool retain)
+bool panel_mqtt_publish_local(const char *topic, const char *payload, bool retain)
 {
     size_t length = strlen(payload);
     char *copy = malloc(length + 1);
@@ -31,10 +37,10 @@ static bool publish(const char *topic, const char *payload, bool retain)
 
 bool panel_mqtt_publish(const char *topic, const char *payload)
 {
-    return publish(topic, payload, false);
+    return external_publish ? external_publish(topic, payload, false) : panel_mqtt_publish_local(topic, payload, false);
 }
 
 bool panel_mqtt_publish_target(const char *topic, const char *payload)
 {
-    return publish(topic, payload, true);
+    return external_publish ? external_publish(topic, payload, true) : panel_mqtt_publish_local(topic, payload, true);
 }

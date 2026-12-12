@@ -2,6 +2,7 @@
 #include "panel_heishamon.h"
 #include "panel_mqtt_broker.h"
 #include "panel_time.h"
+#include "panel_master.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -31,7 +32,7 @@ static struct {
 static struct {
     bool evaluated, attempted;
     int desired;
-    uint64_t configuration, mqtt_generation;
+    uint64_t configuration, mqtt_generation, master_generation;
 } room_decision;
 
 static bool cv_command_parameters(panel_cv_action_t action, int value,
@@ -90,6 +91,7 @@ static bool queue_request(panel_cv_action_t action, int value, const panel_hm_sn
     const char *command;
     if (!cv_command_parameters(action, value, &field, &command) || !request.available ||
         request.phase != CV_IDLE || !cv_supported(action, field, view)) return false;
+    if (action == PANEL_CV_HEATING && !panel_master_can_heat()) return false;
     if (!final_curve && view->fields[field].value == value) {
         snprintf(request.message, sizeof(request.message), "Already set; no command sent");
         return true;
@@ -166,7 +168,7 @@ void panel_control_snapshot(panel_cv_command_snapshot_t *snapshot)
     panel_room_control_input_t input;
     panel_heishamon_snapshot(panel_now_ms(), &view);
     panel_room_control_input(&input);
-    snapshot->room_control = request.available && room_ready(&view, &input);
+    snapshot->room_control = request.available && panel_master_can_heat() && room_ready(&view, &input);
     snapshot->curve_pending = curve_active(&view);
     snapshot->curve_target = snapshot->curve_pending ? curve_edit.desired : (int)view.curve_correction.value;
     pthread_mutex_unlock(&mutex);
@@ -176,17 +178,21 @@ static void prepare_room_request(const panel_hm_snapshot_t *view)
 {
     panel_room_control_input_t input;
     panel_room_control_input(&input);
-    if (!room_ready(view, &input)) return;
+    if (!panel_master_can_heat() || !room_ready(view, &input)) return;
+    panel_master_snapshot_t master;
+    panel_master_snapshot(&master);
     int desired = room_demand(&input);
     if (!desired) return;
     if (!room_decision.evaluated || room_decision.desired != desired ||
         room_decision.configuration != input.configuration_revision ||
-        room_decision.mqtt_generation != view->mqtt_generation) {
+        room_decision.mqtt_generation != view->mqtt_generation ||
+        room_decision.master_generation != master.generation) {
         room_decision.evaluated = true;
         room_decision.attempted = false;
         room_decision.desired = desired;
         room_decision.configuration = input.configuration_revision;
         room_decision.mqtt_generation = view->mqtt_generation;
+        room_decision.master_generation = master.generation;
     }
     if (!room_decision.attempted && view->fields[PANEL_HM_MODE].value != desired)
         queue_request(PANEL_CV_HEATING, desired, view, true, input.configuration_revision, false);
@@ -234,7 +240,9 @@ void panel_control_broker_tick(void)
     if (request.phase == CV_IDLE) prepare_room_request(&view);
     if (request.phase == CV_IDLE) { pthread_mutex_unlock(&mutex); return; }
     const char *cancel_reason = NULL;
-    if (view.mqtt_generation != request.mqtt_generation)
+    if (request.action == PANEL_CV_HEATING && !panel_master_can_heat())
+        cancel_reason = "Request cancelled; this panel is no longer CV master";
+    else if (view.mqtt_generation != request.mqtt_generation)
         cancel_reason = "Request cancelled; MQTT session changed";
     else if (view.mqtt_status != PANEL_HM_LIVE)
         cancel_reason = "Request cancelled; MQTT feedback unavailable";
@@ -265,7 +273,7 @@ void panel_control_broker_tick(void)
         snprintf(payload, sizeof(payload), "%d", request.value);
         if (request.automatic) room_decision.attempted = true;
         if (panel_heishamon_command_topic(request.command, topic, sizeof(topic)) &&
-            panel_mqtt_broker_publish_command(topic, payload)) {
+            panel_mqtt_broker_publish_command(topic, payload, request.deadline, request.mqtt_generation)) {
             request.phase = CV_WAITING;
             snprintf(request.message, sizeof(request.message), "Waiting for heat pump feedback...");
         } else {

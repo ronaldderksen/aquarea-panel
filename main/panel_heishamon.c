@@ -604,3 +604,13 @@ bool panel_heishamon_command_topic(const char *command, char *topic, size_t capa
     pthread_mutex_unlock(&mutex);
     return length > 0 && (size_t)length < capacity;
 }
+
+bool panel_heishamon_prefix(char *output, size_t capacity)
+{
+    if (!output || !capacity) return false;
+    pthread_mutex_lock(&mutex);
+    bool fits = strlen(prefix) < capacity;
+    if (fits) strcpy(output, prefix);
+    pthread_mutex_unlock(&mutex);
+    return fits;
+}

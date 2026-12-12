@@ -37,6 +37,8 @@ int main(void) {
         command[strcspn(command, "\n")] = 0;
         bool ok = true;
         if (!strcmp(command, "start")) ok = panel_settings_start();
+        else if (!strncmp(command, "external ", 9)) ok = panel_settings_save_mqtt(true, command + 9);
+        else if (!strcmp(command, "internal")) ok = panel_settings_save_mqtt(false, "");
         else if (!strncmp(command, "listen ", 7)) ok = panel_settings_save_target_topic(command + 7);
         else if (!strncmp(command, "target ", 7)) ok = panel_settings_save_room_target(atoi(command + 7));
         else if (!strncmp(command, "room ", 5)) ok = panel_settings_save_room_sensor(command + 5);
@@ -68,6 +70,9 @@ int main(void) {
         cJSON_AddStringToObject(root, "listen_topic", room.selected);
         cJSON_AddBoolToObject(root, "room_known", room.temperature.known);
         cJSON_AddStringToObject(root, "host", state.host);
+        cJSON_AddBoolToObject(root, "mqtt_external", state.mqtt_external);
+        cJSON_AddStringToObject(root, "mqtt_address", state.mqtt_address);
+        cJSON_AddNumberToObject(root, "mqtt_revision", state.mqtt_revision);
         cJSON_AddBoolToObject(root, "target_set", state.room_target_set);
         cJSON_AddNumberToObject(root, "target", state.room_target_tenths);
         cJSON_AddStringToObject(root, "status", state.status);
@@ -99,6 +104,33 @@ int main(void) {
 
 
 class SettingsTest(unittest.TestCase):
+    def test_mqtt_mode_address_validation_and_persistence(self):
+        probe = self.probe()
+        original = self.command(probe)
+        self.assertFalse(original['mqtt_external'])
+        for invalid in ['', 'http://host', 'mqtts://host', 'user:pass@host', 'host/path',
+                        'host:0', 'host:65536', '[invalid]:1883', 'host:#']:
+            self.assertFalse(self.command(probe, 'external ' + invalid)['ok'], invalid)
+        for value, normalized in [('mqtt://broker.local', 'broker.local:1883'),
+                                  ('127.0.0.1:1884', '127.0.0.1:1884'),
+                                  ('[::1]:1883', '[::1]:1883')]:
+            state = self.command(probe, 'external ' + value)
+            self.assertTrue(state['ok'])
+            self.assertTrue(state['mqtt_external'])
+            self.assertEqual(state['mqtt_address'], normalized)
+        restored = self.command(self.probe())
+        self.assertTrue(restored['mqtt_external'])
+        self.assertEqual(restored['mqtt_address'], '[::1]:1883')
+        self.assertFalse(self.command(probe, 'internal')['mqtt_external'])
+        self.assertFalse(self.command(self.probe())['mqtt_external'])
+
+    def test_invalid_mqtt_configuration_does_not_enable_a_listener(self):
+        self.path.parent.mkdir(parents=True)
+        saved = Path(str(self.path) + '.mqtt')
+        for value in [b'aquarea-settings-v1\nmqtt=external \n', b'bad header',
+                      b'aquarea-settings-v1\nmqtt=external host\0extra\n']:
+            saved.write_bytes(value)
+            self.assertTrue(self.command(self.probe())['mqtt_external'])
     @classmethod
     def setUpClass(cls):
         cls.build = tempfile.TemporaryDirectory(prefix="aquarea-settings-test-")
@@ -385,7 +417,7 @@ class SettingsTest(unittest.TestCase):
         for host in ("http://user:password@heishamon.local", "https://heishamon.local",
                      "host/path", "host?topic=x", "host\x01", "host:0", "host:65536", "x" * 128):
             self.assertFalse(self.command(probe, "save " + host)["ok"], host)
-        for host in ("heishamon.local", "192.168.8.223", "localhost:8080", "[::1]:8080", ""):
+        for host in ("heishamon.local", "192.0.2.20", "localhost:8080", "[::1]:8080", ""):
             self.assertTrue(self.command(probe, "normalize " + host)["ok"], host)
         self.command(probe, "save heishamon.local")
         # A directory at the settings filename prevents atomic replacement.

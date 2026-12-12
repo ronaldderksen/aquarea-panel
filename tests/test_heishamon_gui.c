@@ -10,11 +10,13 @@
 #include "panel_time.h"
 #include "panel_settings.h"
 #include "panel_control.h"
+extern bool panel_master_test_allowed;
 
 /* GUI tests do not run a broker or send pump commands. */
-bool panel_mqtt_broker_publish_command(const char *topic, const char *payload)
+bool panel_mqtt_broker_publish_command(const char *topic, const char *payload,
+                                       uint64_t deadline_ms, uint64_t mqtt_generation)
 {
-    (void)topic; (void)payload;
+    (void)topic; (void)payload; (void)deadline_ms; (void)mqtt_generation;
     assert(!"GUI test must not publish pump commands");
     return false;
 }
@@ -500,6 +502,61 @@ int main(int argc, char **argv)
     assert(lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+1 K")), LV_STATE_DISABLED));
     assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "-1 K")), LV_STATE_DISABLED));
     panel_control_broker_stopped();
+    lv_obj_t *settings_symbol = find_text(screen, LV_SYMBOL_SETTINGS);
+    assert(lv_color_eq(lv_obj_get_style_text_color(settings_symbol, 0), lv_color_hex(0xF3AF73)));
+    panel_master_test_allowed = false;
+    panel_control_broker_tick();
+    refresh();
+    assert(lv_color_eq(lv_obj_get_style_text_color(settings_symbol, 0), lv_color_hex(0xF0F5F5)));
+    assert(find_text(expanded, "CV follower"));
+    for (uint32_t i = 0; i < lv_obj_get_child_count(heating_card); ++i) {
+        lv_obj_t *child = lv_obj_get_child(heating_card, i);
+        if (lv_obj_check_type(child, &lv_obj_class) && (find_text(child, "On") || find_text(child, "Off")))
+            assert(lv_obj_has_state(child, LV_STATE_DISABLED));
+    }
+    assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+1 K")), LV_STATE_DISABLED));
+    click_text(expanded, "Back");
+    click_text(screen, LV_SYMBOL_SETTINGS);
+    click_text(screen, "MQTT");
+    lv_obj_t *mqtt_page = lv_obj_get_parent(find_text(screen, "MQTT settings"));
+    lv_obj_t *mqtt_dropdown = find_type(mqtt_page, &lv_dropdown_class);
+    lv_obj_t *mqtt_input = find_type(mqtt_page, &lv_textarea_class);
+    assert(mqtt_dropdown && mqtt_input && lv_obj_has_flag(mqtt_input, LV_OBJ_FLAG_HIDDEN));
+    lv_dropdown_set_selected(mqtt_dropdown, 1);
+    lv_obj_send_event(mqtt_dropdown, LV_EVENT_VALUE_CHANGED, NULL);
+    assert(!lv_obj_has_flag(mqtt_input, LV_OBJ_FLAG_HIDDEN));
+    click_text(mqtt_page, "Save");
+    assert(find_text(mqtt_page, "Enter a broker IP address or hostname, optionally with :port"));
+    panel_settings_snapshot(&settings);
+    assert(!settings.mqtt_external);
+    lv_textarea_set_text(mqtt_input, "localhost:41383");
+    click_text(mqtt_page, "Save");
+    panel_settings_snapshot(&settings);
+    assert(settings.mqtt_external && !strcmp(settings.mqtt_address, "localhost:41383"));
+    if (settings_screenshot && *settings_screenshot) {
+        char mqtt_path[512];
+        snprintf(mqtt_path, sizeof(mqtt_path), "%s.mqtt.bmp", settings_screenshot);
+        screenshot(display, mqtt_path);
+    }
+    lv_dropdown_set_selected(mqtt_dropdown, 0);
+    lv_obj_send_event(mqtt_dropdown, LV_EVENT_VALUE_CHANGED, NULL);
+    click_text(mqtt_page, "Back to settings");
+    assert(find_text(mqtt_page, "Unsaved changes"));
+    click_text(mqtt_page, "Discard changes");
+    assert(!find_text(screen, "MQTT settings"));
+    click_text(screen, "MQTT");
+    mqtt_page = lv_obj_get_parent(find_text(screen, "MQTT settings"));
+    mqtt_dropdown = find_type(mqtt_page, &lv_dropdown_class);
+    assert(lv_dropdown_get_selected(mqtt_dropdown) == 1);
+    mqtt_input = find_type(mqtt_page, &lv_textarea_class);
+    lv_textarea_set_text(mqtt_input, "invalid/path");
+    lv_dropdown_set_selected(mqtt_dropdown, 0);
+    lv_obj_send_event(mqtt_dropdown, LV_EVENT_VALUE_CHANGED, NULL);
+    click_text(mqtt_page, "Save");
+    panel_settings_snapshot(&settings);
+    assert(!settings.mqtt_external);
+    click_text(mqtt_page, "Back to settings");
+    assert(!find_text(screen, "MQTT settings"));
     lv_deinit();
     SDL_Quit();
     puts("Live GUI readings, settings, fault, and offline updates passed.");

@@ -1,4 +1,5 @@
 #include "panel_mqtt.h"
+#include "panel_mqtt_service.h"
 
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -25,13 +26,8 @@ static void broker_task(void *argument)
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
-    ESP_LOGI(TAG, "Starting MQTT broker on TCP port %d; authentication disabled", PANEL_MQTT_PORT);
-    // Mosquitto owns this task until it exits. Keep the listener across Wi-Fi
-    // reconnects; starting a second instance would corrupt its global state.
-    int result = panel_mqtt_broker_run();
-    ESP_LOGE(TAG, "MQTT broker stopped (result %d); restart the panel to retry", result);
-    // Some upstream initialization errors return without full cleanup. Do not
-    // automatically retry and accumulate allocations after an unsuccessful start.
+    panel_mqtt_service_run();
+    ESP_LOGE(TAG, "MQTT service stopped");
     vTaskDelete(NULL);
 }
 

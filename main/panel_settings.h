@@ -11,6 +11,9 @@ typedef struct {
     int room_target_tenths;
     bool loading;
     uint64_t loaded_ms;
+    bool mqtt_external;
+    char mqtt_address[PANEL_SETTINGS_HOST_MAX + 1];
+    unsigned mqtt_revision;
 } panel_settings_snapshot_t;
 
 /* Initialize before GUI/network startup. Saved configuration contains preferences;
@@ -22,6 +25,9 @@ bool panel_settings_save_host(const char *host);
 void panel_settings_reload(void);
 void panel_settings_snapshot(panel_settings_snapshot_t *snapshot);
 bool panel_settings_normalize_host(const char *input, char *output, size_t capacity);
+/* Plain MQTT TCP. External addresses accept a hostname/IP and optional port. */
+bool panel_settings_mqtt_address(const char *input, char *host, size_t capacity, int *port);
+bool panel_settings_save_mqtt(bool external, const char *address);
 
 /* Empty topic disables the external room temperature. */
 bool panel_settings_save_room_sensor(const char *topic);

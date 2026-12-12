@@ -231,7 +231,36 @@ not add historical logging, energy integration, or a database.
 
 ## Connect HeishaMon to the panel
 
-All targets include the same Espressif Mosquitto MQTT broker. It listens on TCP
+Open **Settings > MQTT** to choose **Internal broker** (the default) or
+**External broker**. The choice and external address persist across restarts.
+Choose External broker, enter an IP address or hostname (optionally `:port`,
+default `1883`), and press **Save**. Saving stops the internal listener before
+connecting to that server. Choosing Internal broker and saving stops the
+external client and starts the panel's listener again. No application restart
+is needed for normal mode changes.
+
+Both modes receive HeishaMon readings, room sensors and shared room targets,
+and send the same control commands. In external mode, HeishaMon and the panel
+must use the same broker and topic prefix. The panel subscribes directly; it
+does not forward traffic between brokers. External connections currently use
+plain TCP without authentication or TLS. No credentials or URL paths belong in
+the address field.
+
+When multiple panels control the same heat pump, connect them to **the same
+MQTT broker** and use the same HeishaMon prefix. The newest panel to join becomes
+**CV master**. Only that panel can switch space heating on/off, including the
+automatic room controller. All other UI controls remain available on followers.
+The master's settings icon is orange; Settings > MQTT also shows the master and
+local panel IDs. An ordinary reconnect does not take control from a healthy
+master. If the master disappears, a follower takes over after about 12–15 seconds.
+
+The common broker may be an external server, or one panel's internal broker with
+the other panels connecting to it in External broker mode. Separate internal
+brokers linked by forwarding do not share the broker's ownership session.
+Master announcements use retained `aquarea_panel/<prefix>/cv_master` messages and
+a two-second heartbeat. Losing broker connectivity disables CV switching.
+
+All targets include the same Espressif Mosquitto MQTT broker. In internal mode it listens on TCP
 port **1883** on firmware and **1884** on desktop, without a username, password,
 or TLS. No external broker is required.
 On P4 and S3 it starts once Wi-Fi has an IP address. On desktop it starts with the
@@ -245,7 +274,7 @@ address stable. On desktop, use the computer's LAN IP address instead of the
 panel's address; local MQTT clients can use `127.0.0.1`. Allow incoming TCP port
 1884 in the computer's firewall if HeishaMon connects over the LAN.
 
-The device logs show `Starting MQTT broker` followed by Mosquitto's
+The device logs show `Starting internal MQTT broker` followed by Mosquitto's
 `mosquitto version ... running` when the listener has started. You can check
 incoming messages from a computer with the Mosquitto command-line clients:
 
@@ -255,13 +284,18 @@ mosquitto_sub -h PANEL_IP -p 1883 -t 'panasonic_heat_pump/#' -v
 
 Replace `PANEL_IP` with the panel's address and adjust the topic prefix if your
 HeishaMon configuration uses a different one. The broker routes MQTT messages between clients and processes HeishaMon sensor
-publications for the thermostat display. It does not send heat pump commands.
-Retained values are held in RAM and lost on a panel restart.
+publications for the thermostat display. Explicit controls and automatic room
+demand publish commands through the selected MQTT transport. Internal retained
+values are held in RAM and lost when that broker stops. External retained values
+are managed by the selected external broker.
 
 Every incoming MQTT publication is logged, including topics outside the configured
 HeishaMon prefix. Each line contains client ID, topic, QoS, retain flag, payload
 length, and escaped payload. Desktop writes to its terminal; P4/S3 use the serial
 ESP-IDF log (`panel_mqtt`). Connection attempts are logged without passwords.
+`RX PUBLISH` means received data; `TX COMMAND` and `TX TARGET` mean outgoing
+control requests and room targets. A retained startup snapshot is received once
+per subscription; it does not mean the panel is republishing those readings.
 Payload previews are limited to 128 bytes, topic previews to 128 bytes, and client
 IDs to 64 bytes; longer values are marked as truncated. These are console logs,
 not persistent history or an MQTT packet capture. Broker-generated Last Wills
@@ -315,10 +349,10 @@ completion. The display shows received correction and `set` correction separatel
 until the final value is confirmed. Connection loss cancels buffered edits.
 
 
-Connect HeishaMon's MQTT publications and command subscription to the panel's
-built-in broker before using pump controls. Each button publishes one command
-locally under `<prefix>/commands/`, with QoS 0 and retain disabled. The panel
-needs no proxy configuration or external broker address. The saved HTTP address
+Connect HeishaMon's MQTT publications and command subscription to the selected
+broker before using pump controls. Each button publishes one command under
+`<prefix>/commands/`, with QoS 0 and retain disabled. The panel needs no proxy
+configuration. The saved HTTP address
 is only used for the existing measurement refresh, not for commands.
 The panel waits for newer matching MQTT feedback before reporting confirmation.
 Failed or unconfirmed requests are never retried automatically.
@@ -336,9 +370,11 @@ five-second simulator, `--stale-seconds 30` gives faster loss detection.
 Each measurement expires independently; malformed values become unknown instead
 of retaining an old number. Explicit `LWT Offline` publications hide readings
 immediately; Online does not revive cleared readings without new measurements.
-The port's message callback does not include broker-generated Last Wills, so
-abrupt publisher loss is detected through expiry. A stopped broker also hides
-readings. There is no replay of retained data into the application on startup.
+In internal mode, the port's message callback does not include broker-generated
+Last Wills, so abrupt publisher loss is detected through expiry. In external
+mode, the subscription also receives Last Wills and retained readings from the
+external broker. Transport loss or a mode/address change invalidates MQTT data
+and pending controls. Reconnection does not resend old commands.
 
 COP uses the current operating mode's power readings. Extra-data-block power
 readings take precedence once observed; legacy readings are not mixed with them.
@@ -557,7 +593,7 @@ opens the HeishaMon address and room-topic settings. Tap CV for heating controls
 
 Open **Settings**, enter an IP address or hostname such as `heishamon.local`,
 and select **Save**. Both the on-screen keyboard and desktop keyboard can be
-used. An optional HTTP port is accepted, for example `192.168.8.223:8080`.
+used. An optional HTTP port is accepted, for example `192.0.2.20:8080`.
 Leaving the address empty disables automatic reads.
 
 After saving, at startup and when selecting **Reload**, the panel reads the data
