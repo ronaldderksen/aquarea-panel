@@ -9,16 +9,15 @@ HeishaMon readings update the interface. Tap CV to open its live readings and he
 
 ## Choose your board
 
-| Board | Build profile | Screen | Firmware updates |
-| --- | --- | --- | --- |
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (31416) | `p4` | 720 × 720 | USB and Wi-Fi |
-| Waveshare ESP32-S3-Touch-LCD-4B (32052) | `s3` | 480 × 480 | USB and Wi-Fi |
+| Board | Build profile | Screen | Firmware updates | Amazon (affiliate links) |
+| --- | --- | --- | --- | --- |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (31416) | `p4` | 720 × 720 | USB and Wi-Fi | [Shop P4](https://link.amazon/B0f25p6a7) |
+| Waveshare ESP32-S3-Touch-LCD-4B (32052) | `s3` | 480 × 480 | USB and Wi-Fi | [Shop S3](https://link.amazon/B0bBhgbmp) |
+
+Purchases through these links may earn the project maintainer a commission.
 
 Use the profile that matches your board. The firmware files are not interchangeable.
 The P4 preset is for chip revision **3.0 or newer**; check your board before flashing.
-
-[Shop on Amazon (affiliate link)](https://link.amazon/B07NeAMjg).
-Purchases through this link may earn the project maintainer a commission.
 
 ## 1. Prepare your computer
 
