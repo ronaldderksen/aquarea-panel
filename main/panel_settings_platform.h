@@ -19,3 +19,9 @@ bool panel_settings_listen_load(char *topic, size_t capacity);
 bool panel_settings_listen_save(const char *topic);
 bool panel_settings_mqtt_load(char *value, size_t capacity);
 bool panel_settings_mqtt_save(const char *value);
+
+bool panel_settings_dhw_load(char *value, size_t capacity);
+bool panel_settings_dhw_save(const char *value);
+
+bool panel_settings_tank_load(char *value, size_t capacity);
+bool panel_settings_tank_save(const char *value);

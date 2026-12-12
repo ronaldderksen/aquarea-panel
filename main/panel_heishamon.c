@@ -10,6 +10,7 @@
 
 /* One fixed-size model, protected across the MQTT worker and the LVGL thread. */
 static uint64_t revision;
+static struct { panel_tank_goal_t value; bool publish, dirty, published_this_session; } tank_goal;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static char prefix[PANEL_HEISHAMON_PREFIX_MAX + 1] = PANEL_HEISHAMON_DEFAULT_PREFIX;
 static uint64_t stale_ms = PANEL_HEISHAMON_DEFAULT_STALE_MS;
@@ -64,6 +65,7 @@ static const panel_hm_definition_t definitions[PANEL_HM_PARAMETER_COUNT] = {
     [PANEL_HM_HEATING_CONTROL] = {"main/Heating_Control", "TOP139", 0, 1, true},
     [PANEL_HM_QUIET] = {"main/Quiet_Mode_Level", "TOP18", 0, 3, true},
     [PANEL_HM_POWERFUL] = {"main/Powerful_Mode_Time", "TOP17", 0, 3, true},
+    [PANEL_HM_TANK_DELTA] = {"main/DHW_Heat_Delta", "TOP22", -12, -2, true},
     [PANEL_HM_FIELD_COUNT + 0] = {"main/Operations_Hours", "TOP11", 0, 0, true},
     [PANEL_HM_FIELD_COUNT + 1] = {"main/Operations_Counter", "TOP12", 0, 0, true},
     [PANEL_HM_FIELD_COUNT + 2] = {"main/Room_Heater_Operations_Hours", "TOP90", 0, 0, true},
@@ -108,6 +110,7 @@ bool panel_heishamon_configure(const char *value, uint64_t expiry)
     memcpy(prefix, value, length + 1);
     stale_ms = expiry;
     memset(&model, 0, sizeof(model));
+    memset(&tank_goal, 0, sizeof(tank_goal));
     model.availability_revision = ++revision;
     model.mqtt_generation = model.availability_revision;
     pthread_mutex_unlock(&mutex);
@@ -294,6 +297,68 @@ void panel_room_control_input(panel_room_control_input_t *input)
     pthread_mutex_unlock(&mutex);
 }
 
+void panel_tank_goal_snapshot(panel_tank_goal_t *goal)
+{
+    pthread_mutex_lock(&mutex); *goal = tank_goal.value; pthread_mutex_unlock(&mutex);
+}
+void panel_tank_goal_restore(int value, bool known)
+{
+    pthread_mutex_lock(&mutex);
+    tank_goal.value.known = known && value >= 40 && value <= 75;
+    tank_goal.value.value = tank_goal.value.known ? value : 0;
+    tank_goal.value.revision = ++revision;
+    tank_goal.publish = tank_goal.dirty = tank_goal.published_this_session = false;
+    pthread_mutex_unlock(&mutex);
+}
+bool panel_tank_goal_set(int value)
+{
+    if (value < 40 || value > 75) return false;
+    pthread_mutex_lock(&mutex);
+    if (!tank_goal.value.known || tank_goal.value.value != value) {
+        tank_goal.value.known = true; tank_goal.value.value = value;
+        tank_goal.value.revision = ++revision;
+        tank_goal.publish = true; tank_goal.dirty = true;
+    }
+    pthread_mutex_unlock(&mutex); return true;
+}
+bool panel_tank_goal_topic(char *topic, size_t capacity)
+{
+    if (!topic || !capacity) return false;
+    pthread_mutex_lock(&mutex);
+    int length = snprintf(topic, capacity, "aquarea_panel/%s/tank_target", prefix);
+    pthread_mutex_unlock(&mutex);
+    return length > 0 && (size_t)length < capacity;
+}
+bool panel_tank_goal_publication(int *value, uint64_t *version)
+{
+    pthread_mutex_lock(&mutex);
+    bool pending = tank_goal.publish;
+    *value = tank_goal.value.value; *version = tank_goal.value.revision;
+    pthread_mutex_unlock(&mutex); return pending;
+}
+void panel_tank_goal_published(uint64_t version)
+{
+    pthread_mutex_lock(&mutex);
+    if (version == tank_goal.value.revision) {
+        tank_goal.publish = false;
+        tank_goal.published_this_session = true;
+    }
+    pthread_mutex_unlock(&mutex);
+}
+bool panel_tank_goal_save(int *value, uint64_t *version)
+{
+    pthread_mutex_lock(&mutex);
+    bool dirty = tank_goal.dirty;
+    *value = tank_goal.value.value; *version = tank_goal.value.revision;
+    pthread_mutex_unlock(&mutex); return dirty;
+}
+void panel_tank_goal_saved(uint64_t version)
+{
+    pthread_mutex_lock(&mutex);
+    if (version == tank_goal.value.revision) tank_goal.dirty = false;
+    pthread_mutex_unlock(&mutex);
+}
+
 static bool receive_locked(const char *name, const void *payload, size_t length, uint64_t now_ms, bool http)
 {
     int field = -1, counter = -1;
@@ -382,10 +447,28 @@ done:
     return true;
 }
 
-bool panel_heishamon_receive(const char *topic, const void *payload, size_t length, uint64_t now_ms)
+bool panel_heishamon_receive_mqtt(const char *topic, const void *payload, size_t length,
+                                 uint64_t now_ms, bool replay)
 {
     if (!topic || (!payload && length)) return false;
     if (pthread_mutex_lock(&mutex) != 0) return false;
+    char goal_topic[PANEL_HEISHAMON_PREFIX_MAX + 48];
+    snprintf(goal_topic, sizeof(goal_topic), "aquarea_panel/%s/tank_target", prefix);
+    if (!strcmp(topic, goal_topic)) {
+        const unsigned char *text = payload;
+        /* A retained subscription snapshot may arrive even after the last SUBACK.
+         * Keep an offline edit until published, then accept live peer changes. */
+        if (!tank_goal.publish && !(replay && tank_goal.published_this_session) &&
+            length == 2 && text[0] >= '4' && text[0] <= '7' && text[1] >= '0' && text[1] <= '9') {
+            int value = (text[0] - '0') * 10 + text[1] - '0';
+            if (value <= 75 && (!tank_goal.value.known || tank_goal.value.value != value)) {
+                tank_goal.value.known = true; tank_goal.value.value = value;
+                tank_goal.value.revision = ++revision;
+                tank_goal.publish = false; tank_goal.dirty = true;
+            }
+        }
+        pthread_mutex_unlock(&mutex); return true;
+    }
     bool handled = external_receive_locked(&room_model, topic, payload, length, now_ms, false);
     handled |= external_receive_locked(&target_model, topic, payload, length, now_ms, true);
     size_t prefix_length = strlen(prefix);
@@ -571,6 +654,7 @@ done:
 void panel_heishamon_transport_lost(void)
 {
     if (pthread_mutex_lock(&mutex) != 0) return;
+    tank_goal.published_this_session = false;
     target_publication.pending = false;
     room_model.temperature.known = target_model.temperature.known = false;
     for (size_t i = 0; i < room_model.count; ++i) room_model.sensors[i].temperature.known = false;

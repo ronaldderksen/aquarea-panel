@@ -23,11 +23,11 @@ static void gui_heartbeat(lv_timer_t *timer)
 
 void app_main(void)
 {
-    panel_settings_init();
     if (!panel_heishamon_configure(CONFIG_AQUAREA_HEISHAMON_PREFIX,
                                    (uint64_t)CONFIG_AQUAREA_HEISHAMON_STALE_SECONDS * 1000)) {
         ESP_LOGE("main", "Invalid HeishaMon settings; using default prefix and expiry");
     }
+    panel_settings_init();
     ESP_ERROR_CHECK(bsp_display_start() != NULL ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(bsp_display_backlight_on());
     ESP_ERROR_CHECK(bsp_display_brightness_set(50));

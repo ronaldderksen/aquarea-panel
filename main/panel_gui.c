@@ -17,25 +17,30 @@
 static int32_t screen_size;
 static bool compact;
 static lv_obj_t *settings_overlay, *details_overlay, *details_status;
-static lv_obj_t *detail_values[16];
+static lv_obj_t *detail_values[18];
 static void refresh(lv_timer_t *timer);
 static const char *zone_sensor_name(const panel_hm_snapshot_t *state);
 static lv_timer_t *refresh_timer;
 typedef struct {
     lv_obj_t *current, *target, *status, *arc, *subtitle, *reading, *unit;
-    lv_obj_t *target_caption;
 } thermostat_view_t;
 static thermostat_view_t thermostats[2], expanded_cv;
 static void thermostat(lv_obj_t *parent, int x, int y, bool tank, thermostat_view_t *view);
+static lv_obj_t *tank_target_buttons[2], *expanded_tank_buttons[2], *home_power_buttons[2];
+static lv_obj_t *tank_overlay, *cv_power_button, *tank_power_button, *tank_cycle, *tank_pump_target, *tank_threshold, *tank_command_message;
+static thermostat_view_t expanded_tank;
+static void open_tank(lv_event_t *event);
 static lv_obj_t *metric_values[3], *connection_label[2], *connection_dot[2], *fault_label;
 static lv_obj_t *compressor_label, *power_label;
 static lv_obj_t *settings_host, *settings_message, *settings_keyboard, *settings_sensor, *settings_target;
-static lv_obj_t *settings_confirm;
+static lv_obj_t *tank_control_buttons[2];
+static bool tank_control_save_failed;
+static bool settings_closing, mqtt_closing;
 static lv_obj_t *mqtt_overlay, *mqtt_mode, *mqtt_address, *mqtt_address_label;
 static lv_obj_t *mqtt_message, *mqtt_keyboard, *mqtt_description;
-static lv_obj_t *settings_icon, *cv_role, *mqtt_role;
+static lv_obj_t *settings_icon;
 static lv_obj_t *cv_overlay, *cv_message, *cv_command_message, *cv_heating_caption;
-static bool cv_target_save_failed;
+static bool cv_target_save_failed, tank_target_save_failed;
 static lv_obj_t *cv_control_values[5];
 static struct {
     lv_obj_t *button;
@@ -149,7 +154,7 @@ static void cv_close(lv_event_t *event)
     (void)event;
     if (cv_overlay) lv_obj_delete(cv_overlay);
     cv_overlay = cv_message = cv_command_message = cv_heating_caption = NULL;
-    cv_role = NULL;
+    cv_power_button = NULL;
     memset(&expanded_cv, 0, sizeof(expanded_cv));
 }
 
@@ -187,6 +192,32 @@ static void cv_target_buttons(lv_obj_t *parent, int width, int y)
     }
 }
 
+static void tank_adjust(lv_event_t *event)
+{
+    tank_target_save_failed = !panel_settings_adjust_tank_target((int)(intptr_t)lv_event_get_user_data(event));
+    refresh(NULL);
+}
+
+static void tank_buttons(lv_obj_t *parent, int width, int y, lv_obj_t **buttons)
+{
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t *button = box(parent, i ? width - 88 : 20, y, 68, 44, BORDER, 12);
+        buttons[i] = button;
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(button, tank_adjust, LV_EVENT_CLICKED, (void *)(intptr_t)(i ? 1 : -1));
+        lv_obj_center(label(button, i ? "+" : "-", 0, 0, body_font(), TEXT));
+        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
+    }
+}
+
+static lv_obj_t *target_readout(lv_obj_t *parent, int width, int y)
+{
+    lv_obj_t *target = label(parent, "-- °C", 96, y + 10, body_font(), TEXT);
+    lv_obj_set_width(target, px(width - 192));
+    lv_obj_set_style_text_align(target, LV_TEXT_ALIGN_CENTER, 0);
+    return target;
+}
+
 static void cv_command_click(lv_event_t *event)
 {
     unsigned index = (unsigned)(uintptr_t)lv_event_get_user_data(event);
@@ -213,23 +244,133 @@ static void cv_control_button(lv_obj_t *parent, const char *name, int x, int y, 
     if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
 }
 
+static void function_power_click(lv_event_t *event)
+{
+    bool tank = (bool)(uintptr_t)lv_event_get_user_data(event);
+    panel_cv_command_snapshot_t state; panel_control_snapshot(&state);
+    bool accepted = state.functions_known && panel_control_set_function(tank, !(tank ? state.tank_on : state.cv_on));
+    refresh(NULL);
+    if (!accepted) {
+        lv_obj_t *message = tank ? tank_command_message : cv_command_message;
+        if (message) lv_label_set_text(message, "Control unavailable; check connection and feedback");
+    }
+}
+
+static lv_obj_t *function_power_button(lv_obj_t *parent, bool tank)
+{
+    const int size = 44;
+    lv_obj_t *button = box(parent, 254, 22, size, size, CARD, size / 2);
+    lv_obj_set_style_border_width(button, 1, 0);
+    lv_obj_set_style_border_color(button, lv_color_hex(BORDER), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_60, LV_STATE_PRESSED);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(button, function_power_click, LV_EVENT_CLICKED, (void *)(uintptr_t)tank);
+    lv_obj_center(label(button, LV_SYMBOL_POWER, 0, 0,
+        compact ? &lv_font_montserrat_20 : &lv_font_montserrat_26, MUTED));
+    if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
+    return button;
+}
+
+static lv_obj_t *back_button(lv_obj_t *parent, lv_event_cb_t callback)
+{
+    lv_obj_t *button = box(parent, 604, 14, 92, 48, BG, 14);
+    lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(button, 1, 0);
+    lv_obj_set_style_border_color(button, lv_color_hex(BORDER), 0);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, NULL);
+    label(button, LV_SYMBOL_LEFT, 10, 16, small_font(), MUTED);
+    label(button, "Back", 32, 16, small_font(), MUTED);
+    if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
+    return button;
+}
+
+static void tank_control_click(lv_event_t *event)
+{
+    bool enabled = (bool)(uintptr_t)lv_event_get_user_data(event);
+    tank_control_save_failed = !panel_settings_save_independent_tank_control(enabled);
+    refresh(NULL);
+}
+
+static void tank_close(lv_event_t *event)
+{
+    (void)event;
+    if (tank_overlay) lv_obj_delete(tank_overlay);
+    tank_overlay = tank_power_button = tank_cycle = tank_pump_target = tank_threshold = tank_command_message = NULL;
+    memset(tank_control_buttons, 0, sizeof(tank_control_buttons));
+    tank_control_save_failed = false;
+    memset(&expanded_tank, 0, sizeof(expanded_tank));
+    memset(expanded_tank_buttons, 0, sizeof(expanded_tank_buttons));
+}
+
+static void open_tank(lv_event_t *event)
+{
+    (void)event;
+    if (tank_overlay || cv_overlay || settings_overlay || details_overlay) return;
+    tank_overlay = box(lv_screen_active(), 0, 0, 720, 720, BG, 0);
+    back_button(tank_overlay, tank_close);
+    lv_obj_t *reading = box(tank_overlay, 24, 72, 320, 332, CARD, 24);
+    label(reading, "TANK", 24, 18, body_font(), WATER);
+    expanded_tank.subtitle = label(reading, "Hot water", 24, 48, small_font(), MUTED);
+    tank_power_button = function_power_button(reading, true);
+    expanded_tank.arc = lv_arc_create(reading);
+    lv_obj_remove_style_all(expanded_tank.arc);
+    lv_obj_set_pos(expanded_tank.arc, px(60), px(82));
+    lv_obj_set_size(expanded_tank.arc, px(200), px(200));
+    lv_arc_set_rotation(expanded_tank.arc, 135); lv_arc_set_bg_angles(expanded_tank.arc, 0, 270);
+    lv_obj_set_style_arc_color(expanded_tank.arc, lv_color_hex(WATER), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(expanded_tank.arc, lv_color_hex(0x2C4954), LV_PART_MAIN);
+    lv_obj_set_style_arc_width(expanded_tank.arc, px(9), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(expanded_tank.arc, px(9), LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(expanded_tank.arc, true, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(expanded_tank.arc, true, LV_PART_MAIN);
+    lv_obj_remove_flag(expanded_tank.arc, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    expanded_tank.reading = centered(reading, "WATER", 112, small_font(), WATER);
+    expanded_tank.current = centered(reading, "--", 138, compact ? &lv_font_montserrat_32 : &lv_font_montserrat_48, TEXT);
+    expanded_tank.unit = centered(reading, "°C", 194, body_font(), MUTED);
+    expanded_tank.status = centered(reading, "", 238, small_font(), MUTED);
+    tank_buttons(reading, 320, 276, expanded_tank_buttons);
+    expanded_tank.target = target_readout(reading, 320, 276);
+    lv_obj_t *target = box(tank_overlay, 364, 72, 332, 332, CARD, 24);
+    label(target, "Pump target", 20, 18, small_font(), MUTED);
+    tank_pump_target = label(target, "-- °C", 20, 48, compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
+    box(target, 20, 104, 292, 1, BORDER, 0);
+    label(target, "Reheat threshold", 20, 182, small_font(), MUTED);
+    tank_threshold = label(target, "-- °C", 20, 212, body_font(), TEXT);
+    lv_obj_t *control = box(tank_overlay, 24, 424, 672, 184, CARD, 24);
+    label(control, "Tank control", 24, 22, body_font(), WATER);
+    lv_obj_t *setting = label(control, "Prevent unnecessary tank heating", 24, 68, small_font(), MUTED);
+    lv_obj_set_width(setting, px(380));
+    lv_label_set_long_mode(setting, LV_LABEL_LONG_WRAP);
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t *button = box(control, 420 + i * 120, 56, 108, 52, BORDER, 12);
+        tank_control_buttons[i] = button;
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(button, tank_control_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        lv_obj_center(label(button, i ? "On" : "Off", 0, 0, small_font(), TEXT));
+        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
+    }
+    tank_cycle = label(control, "", 24, 132, small_font(), TEXT);
+    lv_obj_set_width(tank_cycle, px(624));
+    tank_command_message = label(tank_overlay, "", 32, 634, small_font(), MUTED);
+    lv_obj_set_width(tank_command_message, px(656));
+    lv_label_set_long_mode(tank_command_message, LV_LABEL_LONG_WRAP);
+    refresh(NULL);
+}
+
 static void open_cv(lv_event_t *event)
 {
     (void)event;
-    if (cv_overlay || settings_overlay || details_overlay) return;
+    if (cv_overlay || tank_overlay || settings_overlay || details_overlay) return;
     cv_overlay = box(lv_screen_active(), 0, 0, 720, 720, BG, 0);
-    cv_role = label(cv_overlay, "", 24, 28, small_font(), MUTED);
     lv_obj_add_flag(cv_overlay, LV_OBJ_FLAG_CLICKABLE);
     /* A fixed square layout keeps every action visible on both displays. */
-    lv_obj_t *back = box(cv_overlay, 604, 14, 92, 48, BG, 12);
-    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(back, cv_close, LV_EVENT_CLICKED, NULL);
-    lv_obj_center(label(back, "Back", 0, 0, small_font(), MUTED));
+    back_button(cv_overlay, cv_close);
 
     lv_obj_t *reading = box(cv_overlay, 24, 72, 320, 332, CARD, 24);
     label(reading, "CV", 24, 18, body_font(), HEAT);
     expanded_cv.subtitle = label(reading, "", 24, 48, small_font(), MUTED);
+    cv_power_button = function_power_button(reading, false);
     expanded_cv.arc = lv_arc_create(reading);
     lv_obj_remove_style_all(expanded_cv.arc);
     lv_obj_set_pos(expanded_cv.arc, px(60), px(82));
@@ -250,25 +391,21 @@ static void open_cv(lv_event_t *event)
     expanded_cv.status = centered(reading, "", 238, small_font(), MUTED);
 
     lv_obj_t *target = box(cv_overlay, 364, 72, 332, 332, CARD, 24);
-    expanded_cv.target_caption = label(target, "Room target", 20, 18, small_font(), MUTED);
-    expanded_cv.target = label(target, "-- °C", 20, 48,
-        compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
     cv_target_buttons(reading, 320, 276);
+    expanded_cv.target = target_readout(reading, 320, 276);
     box(target, 20, 104, 292, 1, BORDER, 0);
-    cv_heating_caption = label(target, "Space heating", 20, 120, small_font(), MUTED);
-    label(target, "Heating control", 20, 214, small_font(), MUTED);
-    cv_control_values[0] = label(target, "--", 218, 120, small_font(), HEAT);
-    cv_control_values[1] = label(target, "--", 218, 214, small_font(), HEAT);
+    cv_heating_caption = label(target, "Space heating", 20, 18, small_font(), MUTED);
+    label(target, "Heating control", 20, 182, small_font(), MUTED);
+    cv_control_values[0] = label(target, "--", 20, 48, body_font(), HEAT);
+    cv_control_values[1] = label(target, "--", 218, 182, small_font(), HEAT);
     for (int i = 0; i < 2; ++i) {
-        lv_obj_set_width(cv_control_values[i], px(94));
+        lv_obj_set_width(cv_control_values[i], px(i ? 94 : 292));
         lv_label_set_long_mode(cv_control_values[i], LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(cv_control_values[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_align(cv_control_values[i], i ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
     }
     cv_button_count = 0;
-    cv_control_button(target, "On", 20, 146, 140, 52, PANEL_CV_HEATING, 4);
-    cv_control_button(target, "Off", 172, 146, 140, 52, PANEL_CV_HEATING, 3);
-    cv_control_button(target, "Comfort", 20, 240, 140, 52, PANEL_CV_COMFORT, 0);
-    cv_control_button(target, "Efficiency", 172, 240, 140, 52, PANEL_CV_EFFICIENCY, 1);
+    cv_control_button(target, "Comfort", 20, 212, 140, 52, PANEL_CV_COMFORT, 0);
+    cv_control_button(target, "Efficiency", 172, 212, 140, 52, PANEL_CV_EFFICIENCY, 1);
 
     lv_obj_t *power = box(cv_overlay, 24, 420, 320, 132, CARD, 24);
     lv_obj_t *quiet_card = box(cv_overlay, 364, 420, 332, 132, CARD, 24);
@@ -301,13 +438,13 @@ static void close_settings(lv_event_t *event)
 {
     (void)event;
     if(settings_overlay != NULL) {
+        settings_closing = mqtt_closing = true;
         lv_obj_delete(settings_overlay);
         settings_overlay = NULL;
-        settings_confirm = NULL;
         settings_host = settings_message = settings_keyboard = settings_sensor = settings_target = NULL;
         mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
         mqtt_message = mqtt_keyboard = mqtt_description = NULL;
-        mqtt_role = NULL;
+        settings_closing = mqtt_closing = false;
     }
 }
 
@@ -338,95 +475,70 @@ static void show_settings_error(const char *text)
     lv_obj_remove_flag(settings_message, LV_OBJ_FLAG_HIDDEN);
 }
 
-static bool store_settings(void)
+/* Text commits when editing finishes; never reconnect on a partial hostname. */
+static bool store_host(void)
 {
     char normalized[PANEL_SETTINGS_HOST_MAX + 1];
     if (!panel_settings_normalize_host(lv_textarea_get_text(settings_host), normalized, sizeof(normalized))) {
         show_settings_error("Enter an IP address or hostname, optionally with :port");
         return false;
     }
-    if (!panel_settings_save_host(normalized)) {
+    panel_settings_snapshot_t saved;
+    panel_settings_snapshot(&saved);
+    if (strcmp(normalized, saved.host) && !panel_settings_save_host(normalized)) {
         show_settings_error("Cannot save settings; check storage and try again");
-        return false;
-    }
-    unsigned selected = lv_dropdown_get_selected(settings_sensor);
-    if (selected >= sensor_option_count || !panel_settings_save_room_sensor(sensor_options[selected])) {
-        show_settings_error("Cannot save room sensor; check storage and try again");
-        return false;
-    }
-    unsigned target = lv_dropdown_get_selected(settings_target);
-    if (target >= target_option_count || !panel_settings_save_target_topic(target_options[target])) {
-        show_settings_error("Cannot save target topic; check storage and try again");
         return false;
     }
     lv_textarea_set_text(settings_host, normalized);
     host_changed(NULL);
-    hide_keyboard(NULL);
     return true;
 }
 
-static void save_settings(lv_event_t *event)
+static void host_finished(lv_event_t *event)
 {
     (void)event;
-    store_settings();
+    if (settings_host && !settings_closing && store_host() && lv_event_get_code(event) == LV_EVENT_READY)
+        hide_keyboard(NULL);
 }
 
-static bool settings_changed(void)
+static void settings_keyboard_done(lv_event_t *event)
 {
-    panel_settings_snapshot_t saved;
-    panel_settings_snapshot(&saved);
-    panel_room_snapshot(panel_now_ms(), &room_view);
-    panel_target_snapshot(&target_view);
-    unsigned selected = lv_dropdown_get_selected(settings_sensor);
-    return strcmp(lv_textarea_get_text(settings_host), saved.host) ||
-        selected >= sensor_option_count || strcmp(sensor_options[selected], room_view.selected) ||
-        lv_dropdown_get_selected(settings_target) >= target_option_count ||
-        strcmp(target_options[lv_dropdown_get_selected(settings_target)], target_view.selected);
+    if (lv_event_get_code(event) == LV_EVENT_CANCEL) {
+        panel_settings_snapshot_t saved;
+        panel_settings_snapshot(&saved);
+        lv_textarea_set_text(settings_host, saved.host);
+        host_changed(NULL);
+    } else if (!store_host()) return;
+    hide_keyboard(NULL);
 }
 
-static void keep_editing(lv_event_t *event)
+static void selection_changed(lv_event_t *event)
 {
-    (void)event;
-    if (settings_confirm) lv_obj_delete(settings_confirm);
-    settings_confirm = NULL;
-}
-
-static void save_and_leave(lv_event_t *event)
-{
-    keep_editing(event);
-    if (store_settings()) close_settings(NULL);
+    lv_obj_t *object = lv_event_get_target(event);
+    bool ok = false;
+    if (object == settings_sensor) {
+        unsigned selected = lv_dropdown_get_selected(settings_sensor);
+        ok = selected < sensor_option_count && panel_settings_save_room_sensor(sensor_options[selected]);
+    } else if (object == settings_target) {
+        unsigned selected = lv_dropdown_get_selected(settings_target);
+        ok = selected < target_option_count && panel_settings_save_target_topic(target_options[selected]);
+    }
+    if (!ok) show_settings_error("Cannot save setting; check storage and try again");
+    else host_changed(NULL);
+    hide_keyboard(NULL);
 }
 
 static void leave_settings(lv_event_t *event)
 {
     (void)event;
-    if (settings_confirm) return;
-    if (!settings_changed()) { close_settings(NULL); return; }
-    hide_keyboard(NULL);
-    lv_dropdown_close(settings_sensor);
-    lv_dropdown_close(settings_target);
-    settings_confirm = box(settings_overlay, 0, 0, 720, 720, BG, 0);
-    lv_obj_add_flag(settings_confirm, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *dialog = box(settings_confirm, 48, 172, 624, 386, CARD, 20);
-    label(dialog, "Unsaved changes", 24, 24, body_font(), TEXT);
-    label(dialog, "Save your changes before leaving?", 24, 66, small_font(), MUTED);
-    const char *names[] = {"Save and leave", "Discard changes", "Keep editing"};
-    lv_event_cb_t callbacks[] = {save_and_leave, close_settings, keep_editing};
-    for (int i = 0; i < 3; ++i) {
-        lv_obj_t *button = box(dialog, 24, 118 + i * 82, 576, 64, BORDER, 14);
-        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(button, callbacks[i], LV_EVENT_CLICKED, NULL);
-        lv_obj_t *text = label(button, names[i], 0, 0, body_font(), TEXT);
-        lv_obj_center(text);
-        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
-    }
+    if (store_host()) close_settings(NULL);
 }
 
 static void reload_settings(lv_event_t *event)
 {
     (void)event;
+    if (!store_host()) return;
     panel_settings_reload();
-    host_changed(NULL);
     hide_keyboard(NULL);
 }
 
@@ -443,6 +555,8 @@ static void mqtt_edit_address(lv_event_t *event)
     lv_obj_remove_flag(mqtt_keyboard, LV_OBJ_FLAG_HIDDEN);
 }
 
+static bool mqtt_store(void);
+
 static void mqtt_mode_changed(lv_event_t *event)
 {
     (void)event;
@@ -454,10 +568,11 @@ static void mqtt_mode_changed(lv_event_t *event)
         lv_obj_add_flag(mqtt_address_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(mqtt_address, LV_OBJ_FLAG_HIDDEN);
     }
-    lv_label_set_text(mqtt_description, external ? "The internal broker stops when you save." :
+    lv_label_set_text(mqtt_description, external ? "Enter a broker address to connect." :
                       "HeishaMon connects directly to this panel.");
     lv_label_set_text(mqtt_message, "");
     mqtt_hide_keyboard(NULL);
+    if (event) mqtt_store();
 }
 
 static bool mqtt_store(void)
@@ -472,73 +587,67 @@ static bool mqtt_store(void)
         return false;
     }
     if (!external && !valid_address) address = "";
-    if (!panel_settings_save_mqtt(external, address)) {
+    panel_settings_snapshot_t previous;
+    panel_settings_snapshot(&previous);
+    char normalized[PANEL_SETTINGS_HOST_MAX + 1] = "";
+    if (valid_address)
+        snprintf(normalized, sizeof(normalized), strchr(host, ':') ? "[%s]:%d" : "%s:%d", host, port);
+    if ((external != previous.mqtt_external || strcmp(normalized, previous.mqtt_address)) &&
+        !panel_settings_save_mqtt(external, address)) {
         lv_label_set_text(mqtt_message, "Cannot save MQTT settings; check storage and try again");
         return false;
     }
     panel_settings_snapshot_t settings;
     panel_settings_snapshot(&settings);
     lv_textarea_set_text(mqtt_address, settings.mqtt_address);
-    lv_label_set_text(mqtt_message, "Saved");
-    mqtt_hide_keyboard(NULL);
+    lv_label_set_text(mqtt_message, "");
     return true;
 }
 
-static void mqtt_save(lv_event_t *event) { (void)event; mqtt_store(); }
-
-static void mqtt_close(lv_event_t *event)
+static void mqtt_address_changed(lv_event_t *event)
 {
     (void)event;
-    if (mqtt_overlay) lv_obj_delete(mqtt_overlay);
-    mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
-    mqtt_message = mqtt_keyboard = mqtt_description = NULL;
-    mqtt_role = NULL;
-    settings_confirm = NULL;
+    lv_label_set_text(mqtt_message, "");
 }
 
-static void mqtt_save_and_leave(lv_event_t *event)
+static void mqtt_address_finished(lv_event_t *event)
 {
-    keep_editing(event);
-    if (mqtt_store()) mqtt_close(NULL);
+    (void)event;
+    if (mqtt_address && !mqtt_closing && mqtt_store() && lv_event_get_code(event) == LV_EVENT_READY)
+        mqtt_hide_keyboard(NULL);
+}
+
+static void mqtt_keyboard_done(lv_event_t *event)
+{
+    if (lv_event_get_code(event) == LV_EVENT_CANCEL) {
+        panel_settings_snapshot_t saved;
+        panel_settings_snapshot(&saved);
+        lv_dropdown_set_selected(mqtt_mode, saved.mqtt_external ? 1 : 0);
+        lv_textarea_set_text(mqtt_address, saved.mqtt_address);
+        mqtt_mode_changed(NULL);
+    } else if (!mqtt_store()) return;
+    mqtt_hide_keyboard(NULL);
 }
 
 static void mqtt_leave(lv_event_t *event)
 {
     (void)event;
-    if (settings_confirm) return;
-    panel_settings_snapshot_t settings;
-    panel_settings_snapshot(&settings);
-    if (settings.mqtt_external == (lv_dropdown_get_selected(mqtt_mode) == 1) &&
-        !strcmp(settings.mqtt_address, lv_textarea_get_text(mqtt_address))) {
-        mqtt_close(NULL);
-        return;
-    }
-    mqtt_hide_keyboard(NULL);
-    lv_dropdown_close(mqtt_mode);
-    settings_confirm = box(mqtt_overlay, 0, 0, 720, 720, BG, 0);
-    lv_obj_add_flag(settings_confirm, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *dialog = box(settings_confirm, 48, 172, 624, 386, CARD, 20);
-    label(dialog, "Unsaved changes", 24, 24, body_font(), TEXT);
-    label(dialog, "Save your changes before leaving?", 24, 66, small_font(), MUTED);
-    const char *names[] = {"Save and leave", "Discard changes", "Keep editing"};
-    lv_event_cb_t callbacks[] = {mqtt_save_and_leave, mqtt_close, keep_editing};
-    for (int i = 0; i < 3; ++i) {
-        lv_obj_t *button = box(dialog, 24, 118 + i * 82, 576, 64, BORDER, 14);
-        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(button, callbacks[i], LV_EVENT_CLICKED, NULL);
-        lv_obj_center(label(button, names[i], 0, 0, body_font(), TEXT));
-        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
-    }
+    if (!mqtt_store()) return;
+    mqtt_closing = true;
+    if (mqtt_overlay) lv_obj_delete(mqtt_overlay);
+    mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
+    mqtt_message = mqtt_keyboard = mqtt_description = NULL;
+    mqtt_closing = false;
 }
 
 static void open_mqtt_settings(lv_event_t *event)
 {
     (void)event;
-    if (mqtt_overlay || settings_confirm) return;
+    if (mqtt_overlay || !store_host()) return;
     hide_keyboard(NULL);
     mqtt_overlay = box(settings_overlay, 0, 0, 720, 720, BG, 0);
     lv_obj_add_flag(mqtt_overlay, LV_OBJ_FLAG_CLICKABLE);
-    label(mqtt_overlay, "MQTT settings", 32, 38,
+    label(mqtt_overlay, "MQTT settings", 32, 22,
           compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
     label(mqtt_overlay, "Connection", 32, 130, body_font(), WATER);
     mqtt_mode = lv_dropdown_create(mqtt_overlay);
@@ -567,29 +676,20 @@ static void open_mqtt_settings(lv_event_t *event)
     mqtt_description = label(mqtt_overlay, "", 32, 426, body_font(), MUTED);
     lv_obj_set_width(mqtt_description, px(656));
     lv_label_set_long_mode(mqtt_description, LV_LABEL_LONG_WRAP);
-    mqtt_role = label(mqtt_overlay, "", 32, 480, small_font(), MUTED);
     mqtt_message = label(mqtt_overlay, "", 32, 552, small_font(), MUTED);
     lv_obj_set_width(mqtt_message, px(656));
     lv_label_set_long_mode(mqtt_message, LV_LABEL_LONG_WRAP);
-    const char *names[] = {"Save", "Back to settings"};
-    lv_event_cb_t callbacks[] = {mqtt_save, mqtt_leave};
-    for (int i = 0; i < 2; ++i) {
-        lv_obj_t *button = box(mqtt_overlay, 32 + 338 * i, 630, 318, 58, BORDER, 14);
-        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(button, callbacks[i], LV_EVENT_CLICKED, NULL);
-        lv_obj_center(label(button, names[i], 0, 0, body_font(), TEXT));
-        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
-    }
+    back_button(mqtt_overlay, mqtt_leave);
     mqtt_keyboard = lv_keyboard_create(mqtt_overlay);
     lv_obj_set_size(mqtt_keyboard, px(720), px(310));
     lv_obj_align(mqtt_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_keyboard_set_textarea(mqtt_keyboard, mqtt_address);
     lv_obj_set_style_text_font(mqtt_keyboard, small_font(), 0);
-    lv_obj_add_event_cb(mqtt_keyboard, mqtt_hide_keyboard, LV_EVENT_READY, NULL);
-    lv_obj_add_event_cb(mqtt_keyboard, mqtt_hide_keyboard, LV_EVENT_CANCEL, NULL);
+    lv_obj_add_event_cb(mqtt_keyboard, mqtt_keyboard_done, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(mqtt_keyboard, mqtt_keyboard_done, LV_EVENT_CANCEL, NULL);
     lv_obj_add_event_cb(mqtt_address, mqtt_edit_address, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(mqtt_address, mqtt_edit_address, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(mqtt_mode, mqtt_mode_changed, LV_EVENT_VALUE_CHANGED, NULL);
+
     if (lv_group_get_default()) {
         lv_group_add_obj(lv_group_get_default(), mqtt_mode);
         lv_group_add_obj(lv_group_get_default(), mqtt_address);
@@ -599,6 +699,10 @@ static void open_mqtt_settings(lv_event_t *event)
     lv_dropdown_set_selected(mqtt_mode, settings.mqtt_external ? 1 : 0);
     lv_textarea_set_text(mqtt_address, settings.mqtt_address);
     mqtt_mode_changed(NULL);
+    lv_obj_add_event_cb(mqtt_mode, mqtt_mode_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(mqtt_address, mqtt_address_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(mqtt_address, mqtt_address_finished, LV_EVENT_DEFOCUSED, NULL);
+    lv_obj_add_event_cb(mqtt_address, mqtt_address_finished, LV_EVENT_READY, NULL);
     refresh(NULL);
 }
 
@@ -608,9 +712,9 @@ static void open_settings(lv_event_t *event)
     if(settings_overlay != NULL || details_overlay != NULL) return;
     settings_overlay = box(lv_screen_active(), 0, 0, 720, 720, BG, 0);
     lv_obj_add_flag(settings_overlay, LV_OBJ_FLAG_CLICKABLE);
-    label(settings_overlay, "Settings", 32, 38,
+    label(settings_overlay, "Settings", 32, 22,
           compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
-    lv_obj_t *mqtt = box(settings_overlay, 520, 30, 168, 52, CARD, 14);
+    lv_obj_t *mqtt = box(settings_overlay, 436, 14, 152, 48, CARD, 14);
     lv_obj_add_flag(mqtt, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(mqtt, open_mqtt_settings, LV_EVENT_CLICKED, NULL);
     lv_obj_center(label(mqtt, "MQTT", 0, 0, body_font(), TEXT));
@@ -634,6 +738,8 @@ static void open_settings(lv_event_t *event)
     lv_obj_add_event_cb(settings_host, edit_host, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(settings_host, edit_host, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(settings_host, host_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(settings_host, host_finished, LV_EVENT_DEFOCUSED, NULL);
+    lv_obj_add_event_cb(settings_host, host_finished, LV_EVENT_READY, NULL);
     lv_obj_t *reload = box(settings_overlay, 32, 238, 208, 58, BORDER, 14);
     lv_obj_add_flag(reload, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(reload, reload_settings, LV_EVENT_CLICKED, NULL);
@@ -641,20 +747,11 @@ static void open_settings(lv_event_t *event)
     lv_obj_center(reload_text);
     box(settings_overlay, 32, 310, 656, 1, BORDER, 0);
     box(settings_overlay, 32, 602, 656, 1, BORDER, 0);
-    const char *names[] = {"Save", "Back to home"};
-    lv_event_cb_t callbacks[] = {save_settings, leave_settings};
-    for (int i = 0; i < 2; ++i) {
-        lv_obj_t *button = box(settings_overlay, 32 + 338 * i, 630, 318, 58, BORDER, 14);
-        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(button, callbacks[i], LV_EVENT_CLICKED, NULL);
-        lv_obj_t *text = label(button, names[i], 0, 0, body_font(), TEXT);
-        lv_obj_center(text);
-        if (lv_group_get_default()) lv_group_add_obj(lv_group_get_default(), button);
-    }
+    back_button(settings_overlay, leave_settings);
     label(settings_overlay, "Room temperature sensor", 32, 326, body_font(), WATER);
     settings_sensor = lv_dropdown_create(settings_overlay);
     lv_obj_set_pos(settings_sensor, px(32), px(368));
-    lv_obj_set_size(settings_sensor, px(656), px(64));
+    lv_obj_set_size(settings_sensor, px(656), px(56));
     lv_obj_set_style_text_font(settings_sensor, small_font(), 0);
     lv_obj_set_style_text_color(settings_sensor, lv_color_hex(TEXT), 0);
     lv_obj_set_style_bg_color(settings_sensor, lv_color_hex(CARD), 0);
@@ -668,10 +765,10 @@ static void open_settings(lv_event_t *event)
     lv_obj_add_event_cb(settings_sensor, hide_keyboard, LV_EVENT_CLICKED, NULL);
     sensor_option_count = 0;
     refresh_sensor_options();
-    label(settings_overlay, "Room target topic", 32, 456, body_font(), WATER);
+    label(settings_overlay, "Room target topic", 32, 436, body_font(), WATER);
     settings_target = lv_dropdown_create(settings_overlay);
-    lv_obj_set_pos(settings_target, px(32), px(498));
-    lv_obj_set_size(settings_target, px(656), px(64));
+    lv_obj_set_pos(settings_target, px(32), px(474));
+    lv_obj_set_size(settings_target, px(656), px(56));
     lv_obj_set_style_text_font(settings_target, small_font(), 0);
     lv_obj_set_style_text_color(settings_target, lv_color_hex(TEXT), 0);
     lv_obj_set_style_bg_color(settings_target, lv_color_hex(CARD), 0);
@@ -685,7 +782,9 @@ static void open_settings(lv_event_t *event)
     lv_obj_add_event_cb(settings_target, hide_keyboard, LV_EVENT_CLICKED, NULL);
     target_option_count = 0;
     refresh_sensor_options();
-    settings_message = label(settings_overlay, "", 32, 574, small_font(), MUTED);
+    lv_obj_add_event_cb(settings_sensor, selection_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(settings_target, selection_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    settings_message = label(settings_overlay, "", 32, 582, small_font(), MUTED);
     lv_obj_set_width(settings_message, px(656));
     lv_obj_add_flag(settings_message, LV_OBJ_FLAG_HIDDEN);
     settings_keyboard = lv_keyboard_create(settings_overlay);
@@ -694,8 +793,8 @@ static void open_settings(lv_event_t *event)
     lv_keyboard_set_textarea(settings_keyboard, settings_host);
     lv_obj_set_style_text_font(settings_keyboard, small_font(), 0);
     lv_obj_add_flag(settings_keyboard, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(settings_keyboard, hide_keyboard, LV_EVENT_READY, NULL);
-    lv_obj_add_event_cb(settings_keyboard, hide_keyboard, LV_EVENT_CANCEL, NULL);
+    lv_obj_add_event_cb(settings_keyboard, settings_keyboard_done, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(settings_keyboard, settings_keyboard_done, LV_EVENT_CANCEL, NULL);
 }
 
 static void close_details(lv_event_t *event)
@@ -715,14 +814,10 @@ static void open_details(lv_event_t *event)
     if (details_overlay || settings_overlay) return;
     details_overlay = box(lv_screen_active(), 0, 0, 720, 720, BG, 0);
     lv_obj_add_flag(details_overlay, LV_OBJ_FLAG_CLICKABLE);
-    label(details_overlay, "Heat pump details", 32, 38,
+    label(details_overlay, "Heat pump details", 32, 22,
           compact ? &lv_font_montserrat_24 : &lv_font_montserrat_32, TEXT);
     details_status = label(details_overlay, "", 32, 88, small_font(), MUTED);
-    lv_obj_t *back = box(details_overlay, 568, 30, 120, 52, CARD, 14);
-    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(back, close_details, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *back_text = label(back, "Back", 0, 0, body_font(), TEXT);
-    lv_obj_center(back_text);
+    back_button(details_overlay, close_details);
     lv_obj_t *content = box(details_overlay, 32, 130, 656, 552, CARD, 20);
     lv_obj_add_flag(content, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(content, LV_DIR_VER);
@@ -731,12 +826,12 @@ static void open_details(lv_event_t *event)
         "Operating hours", "Heat pump starts", "CV backup heater", "Tank backup heater",
         "Return temperature", "Delta T (flow - return)", "Water pressure", "Controller sensor",
         "Heating control", "Curve correction", "Power source", "Electrical power", "Thermal power",
-        "Zone 1 sensor", "Flow temperature", "Water target",
+        "Zone 1 sensor", "Flow temperature", "Water target", "Pump tank target", "Tank reheat delta",
     };
     label(content, "Counters", 22, 18, body_font(), WATER);
     label(content, "Installation settings", 22, 704, body_font(), WATER);
     label(content, "Water temperatures", 22, 902, body_font(), WATER);
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < 18; ++i) {
         int y;
         if (i >= 14) y = 944 + (i - 14) * 52;
         else if (i < 4) y = 56 + i * 52;
@@ -786,14 +881,13 @@ static void equipment_icon(lv_obj_t *parent, bool tank, uint32_t accent)
 static void thermostat(lv_obj_t *parent, int x, int y, bool tank, thermostat_view_t *view)
 {
     uint32_t accent = tank ? WATER : HEAT;
-    lv_obj_t *card = box(parent, x, y, 318, 376, CARD, 26);
-    if (!tank) {
-        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(card, open_cv, LV_EVENT_CLICKED, NULL);
-    }
+    lv_obj_t *card = box(parent, x, y, 318, 344, CARD, 26);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(card, tank ? open_tank : open_cv, LV_EVENT_CLICKED, NULL);
     lv_obj_set_style_border_width(card, 1, 0);
     lv_obj_set_style_border_color(card, lv_color_hex(BORDER), 0);
     equipment_icon(card, tank, accent);
+    home_power_buttons[tank ? 1 : 0] = function_power_button(card, tank);
     label(card, tank ? "TANK" : "CV", 82, 22,
           compact ? &lv_font_montserrat_20 : &lv_font_montserrat_26, TEXT);
     view->subtitle = label(card, tank ? "Hot water" : "Space heating", 82, 55, small_font(), MUTED);
@@ -801,8 +895,8 @@ static void thermostat(lv_obj_t *parent, int x, int y, bool tank, thermostat_vie
     /* Read-only temperature indication; this arc never sends a setpoint. */
     lv_obj_t *arc = lv_arc_create(card);
     lv_obj_remove_style_all(arc);
-    lv_obj_set_pos(arc, px(tank ? 42 : 52), px(tank ? 94 : 84));
-    lv_obj_set_size(arc, px(tank ? 234 : 214), px(tank ? 234 : 214));
+    lv_obj_set_pos(arc, px(52), px(84));
+    lv_obj_set_size(arc, px(214), px(214));
     lv_arc_set_rotation(arc, 135);
     lv_arc_set_bg_angles(arc, 0, 270);
     lv_arc_set_range(arc, 0, 1000);
@@ -818,18 +912,15 @@ static void thermostat(lv_obj_t *parent, int x, int y, bool tank, thermostat_vie
     lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
     lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(arc, LV_OBJ_FLAG_SCROLLABLE);
-    view->reading = centered(card, tank ? "WATER" : "ROOM", tank ? 140 : 130, small_font(), accent);
-    view->current = centered(card, "--", tank ? 164 : 154,
+    view->reading = centered(card, tank ? "WATER" : "ROOM", 130, small_font(), accent);
+    view->current = centered(card, "--", 154,
              compact ? &lv_font_montserrat_32 : &lv_font_montserrat_48, TEXT);
-    view->unit = centered(card, "°C", tank ? 224 : 208, body_font(), MUTED);
-    view->status = centered(card, "Awaiting data", tank ? 272 : 248, small_font(), MUTED);
+    view->unit = centered(card, "°C", 208, body_font(), MUTED);
+    view->status = centered(card, "Awaiting data", 248, small_font(), MUTED);
 
     if (!tank) cv_target_buttons(card, 318, 276);
-    box(card, 22, 324, 274, 1, BORDER, 0);
-    view->target_caption = label(card, "Target", 24, 342, small_font(), MUTED);
-    lv_obj_t *target = label(card, "-- °C", 0, 342, body_font(), TEXT);
-    lv_obj_align(target, LV_ALIGN_TOP_RIGHT, -px(24), px(338));
-    view->target = target;
+    else tank_buttons(card, 318, 276, tank_target_buttons);
+    view->target = target_readout(card, 318, 276);
 }
 
 static void set_text(lv_obj_t *object, const char *text)
@@ -881,6 +972,10 @@ static void refresh_details(const panel_hm_snapshot_t *state)
         water_target = state->fields[PANEL_HM_FLOW_TARGET];
     format_reading(text, sizeof(text), water_target, " °C", 1);
     set_text(detail_values[15], text);
+    format_reading(text, sizeof(text), state->fields[PANEL_HM_TANK_TARGET], " °C", 0);
+    set_text(detail_values[16], text);
+    format_reading(text, sizeof(text), state->fields[PANEL_HM_TANK_DELTA], " K", 0);
+    set_text(detail_values[17], text);
 }
 
 static const char *operating_status(const panel_hm_snapshot_t *state, bool tank, bool known)
@@ -913,12 +1008,6 @@ static void refresh(lv_timer_t *timer)
     panel_master_snapshot_t master;
     panel_master_snapshot(&master);
     if (settings_icon) lv_obj_set_style_text_color(settings_icon, lv_color_hex(master.master ? HEAT : TEXT), 0);
-    if (cv_role) set_text(cv_role, master.master ? "CV master" : "CV follower");
-    if (mqtt_role) {
-        snprintf(text, sizeof(text), "CV master: %.8s\nThis panel: %.8s", *master.owner ? master.owner : "waiting", master.self);
-        set_text(mqtt_role, text);
-        lv_obj_set_style_text_color(mqtt_role, lv_color_hex(master.master ? HEAT : MUTED), 0);
-    }
     refresh_sensor_options();
     panel_room_control_input_t room;
     panel_room_control_input(&room);
@@ -937,22 +1026,80 @@ static void refresh(lv_timer_t *timer)
         set_text(thermostats[tank].unit, "°C");
         if (!tank) {
             set_text(thermostats[tank].subtitle, "Room temperature");
-            set_text(thermostats[tank].target_caption, command.room_control ? "Room target / Auto" : "Room target");
         }
         panel_hm_reading_t target = tank ? field[PANEL_HM_TANK_TARGET] : room_target;
+        if (tank) {
+            target.known = command.tank_target_known;
+            target.value = command.tank_target;
+            for (int i = 0; i < 2; ++i) {
+                int next = command.tank_target + (i ? 1 : -1);
+                bool enabled =
+                    next >= PANEL_TANK_TARGET_MIN && next <= PANEL_TANK_TARGET_MAX;
+                if (enabled) lv_obj_remove_state(tank_target_buttons[i], LV_STATE_DISABLED);
+                else lv_obj_add_state(tank_target_buttons[i], LV_STATE_DISABLED);
+                lv_obj_set_style_opa(tank_target_buttons[i], enabled ? LV_OPA_COVER : LV_OPA_40, 0);
+            }
+        }
         format_reading(text, sizeof(text), target, " °C", 1);
         set_text(thermostats[tank].target, text);
         set_text(thermostats[tank].status, !tank && cv_target_save_failed ? "Cannot save target" :
             operating_status(&state, tank, tank ? current.known : field[PANEL_HM_POWER_STATE].known));
+        if (tank && (command.tank_pending || command.tank_failed))
+            set_text(thermostats[tank].status, command.tank_pending ? "Setting target..." : "Target unconfirmed");
+        if (tank && tank_target_save_failed) set_text(thermostats[tank].status, "Cannot save target");
         lv_obj_set_style_arc_opa(thermostats[tank].arc,
             current.known ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
         lv_arc_set_range(thermostats[tank].arc, 0, tank ? 1000 : 400);
         lv_arc_set_value(thermostats[tank].arc, current.known ? (int)(current.value * 10) : 0);
     }
+    if (tank_overlay) {
+        set_text(expanded_tank.current, lv_label_get_text(thermostats[1].current));
+        set_text(expanded_tank.status, lv_label_get_text(thermostats[1].status));
+        set_text(expanded_tank.target, lv_label_get_text(thermostats[1].target));
+        lv_arc_set_range(expanded_tank.arc, 0, 1000);
+        lv_arc_set_value(expanded_tank.arc, lv_arc_get_value(thermostats[1].arc));
+        lv_obj_set_style_arc_opa(expanded_tank.arc, field[PANEL_HM_TANK_TEMP].known ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
+        for (int i = 0; i < 2; ++i) {
+            bool enabled = command.tank_target + (i ? 1 : -1) >= PANEL_TANK_TARGET_MIN &&
+                command.tank_target + (i ? 1 : -1) <= PANEL_TANK_TARGET_MAX;
+            if (enabled) lv_obj_remove_state(expanded_tank_buttons[i], LV_STATE_DISABLED);
+            else lv_obj_add_state(expanded_tank_buttons[i], LV_STATE_DISABLED);
+        }
+        format_reading(text, sizeof(text), field[PANEL_HM_TANK_TARGET], " °C", 0); set_text(tank_pump_target, text);
+        if (field[PANEL_HM_TANK_DELTA].known) snprintf(text, sizeof(text), "%.0f °C", command.tank_target + (double)field[PANEL_HM_TANK_DELTA].value);
+        else snprintf(text, sizeof(text), "-- °C");
+        set_text(tank_threshold, text);
+        set_text(tank_cycle, !command.functions_known ? "Waiting for pump status" : !command.tank_on ? "Tank is Off" :
+            !command.tank_control ? "Pump controls the tank target" : command.tank_heating ? "Heating to the UI target" : "Waiting for the reheat threshold");
+        for (int i = 0; i < 2; ++i) {
+            bool selected = command.tank_control == (bool)i;
+            lv_obj_set_style_bg_color(tank_control_buttons[i], lv_color_hex(selected ? 0x203D47 : BORDER), 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(tank_control_buttons[i], 0), lv_color_hex(selected ? WATER : TEXT), 0);
+            if (selected) lv_obj_add_state(tank_control_buttons[i], LV_STATE_CHECKED);
+            else lv_obj_remove_state(tank_control_buttons[i], LV_STATE_CHECKED);
+        }
+        set_text(tank_command_message, tank_control_save_failed ? "Cannot save setting; check storage and try again" : command.message);
+    }
+    lv_obj_t *power_buttons[] = {home_power_buttons[0], home_power_buttons[1], cv_power_button, tank_power_button};
+    for (int i = 0; i < 4; ++i) if (power_buttons[i]) {
+        bool tank = i % 2 == 1;
+        bool on = tank ? command.tank_on : command.cv_on;
+        bool supported = tank || (field[PANEL_HM_MODE].value == 0 || field[PANEL_HM_MODE].value == 3 || field[PANEL_HM_MODE].value == 4);
+        bool enabled = command.available && command.functions_known && state.mqtt_status == PANEL_HM_LIVE &&
+            !command.cv_busy && supported && (tank || master.master);
+        uint32_t accent = tank ? WATER : HEAT;
+        lv_obj_set_style_bg_color(power_buttons[i], lv_color_hex(on ? tank ? 0x203D47 : 0x3C332E : CARD), 0);
+        lv_obj_set_style_border_color(power_buttons[i], lv_color_hex(on ? accent : BORDER), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(power_buttons[i], 0), lv_color_hex(on ? accent : MUTED), 0);
+        if (on) lv_obj_add_state(power_buttons[i], LV_STATE_CHECKED);
+        else lv_obj_remove_state(power_buttons[i], LV_STATE_CHECKED);
+        if (enabled) lv_obj_remove_state(power_buttons[i], LV_STATE_DISABLED);
+        else lv_obj_add_state(power_buttons[i], LV_STATE_DISABLED);
+        lv_obj_set_style_opa(power_buttons[i], enabled ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
     if (cv_overlay) {
         format_reading(text, sizeof(text), room_target, " °C", 1);
         set_text(expanded_cv.target, text);
-        set_text(expanded_cv.target_caption, lv_label_get_text(thermostats[0].target_caption));
         set_text(expanded_cv.subtitle, lv_label_get_text(thermostats[0].subtitle));
         set_text(expanded_cv.status, lv_label_get_text(thermostats[0].status));
         set_text(expanded_cv.current, lv_label_get_text(thermostats[0].current));
@@ -961,7 +1108,7 @@ static void refresh(lv_timer_t *timer)
         lv_arc_set_range(expanded_cv.arc, lv_arc_get_min_value(thermostats[0].arc), lv_arc_get_max_value(thermostats[0].arc));
         lv_arc_set_value(expanded_cv.arc, lv_arc_get_value(thermostats[0].arc));
         lv_obj_set_style_arc_opa(expanded_cv.arc, lv_obj_get_style_arc_opa(thermostats[0].arc, LV_PART_INDICATOR), LV_PART_INDICATOR);
-        set_text(cv_heating_caption, command.room_control ? "Space heating / Auto" : "Space heating");
+        set_text(cv_heating_caption, "Space heating");
         if (*command.message) set_text(cv_command_message, command.message);
         const panel_hm_field_t control_fields[] = {PANEL_HM_MODE, PANEL_HM_HEATING_CONTROL,
             PANEL_HM_POWERFUL, PANEL_HM_QUIET, PANEL_HM_ZONE_REQUEST};
@@ -981,12 +1128,10 @@ static void refresh(lv_timer_t *timer)
         }
         for (unsigned i = 0; i < cv_button_count; ++i) {
             panel_cv_action_t action = cv_buttons[i].action;
-            panel_hm_field_t parameter = action == PANEL_CV_HEATING ? PANEL_HM_MODE :
-                action == PANEL_CV_QUIET ? PANEL_HM_QUIET : action == PANEL_CV_POWERFUL ? PANEL_HM_POWERFUL :
+            panel_hm_field_t parameter = action == PANEL_CV_QUIET ? PANEL_HM_QUIET : action == PANEL_CV_POWERFUL ? PANEL_HM_POWERFUL :
                 action == PANEL_CV_SHIFT ? PANEL_HM_ZONE_REQUEST : PANEL_HM_HEATING_CONTROL;
-            bool enabled = command.available && (!command.busy || action == PANEL_CV_SHIFT) && state.mqtt_status == PANEL_HM_LIVE && field[parameter].known;
-            if (action == PANEL_CV_HEATING) enabled &= master.master && !command.room_control &&
-                (field[PANEL_HM_MODE].value == 3 || field[PANEL_HM_MODE].value == 4);
+            bool enabled = command.available && (!command.busy || action == PANEL_CV_SHIFT) &&
+                state.mqtt_status == PANEL_HM_LIVE && field[parameter].known;
             if (action == PANEL_CV_SHIFT) enabled &= state.curve_correction.known &&
                 field[PANEL_HM_ZONE_SENSOR].known && field[PANEL_HM_ZONE_SENSOR].value == 0 &&
                 command.curve_target + cv_buttons[i].value >= -5 &&
@@ -1047,10 +1192,14 @@ static void screen_deleted(lv_event_t *event)
     cv_overlay = cv_message = cv_command_message = cv_heating_caption = NULL;
     memset(&expanded_cv, 0, sizeof(expanded_cv));
     settings_overlay = NULL;
-    settings_confirm = NULL;
+    tank_overlay = tank_power_button = cv_power_button = tank_cycle = tank_pump_target = tank_threshold = tank_command_message = NULL;
+    memset(tank_control_buttons, 0, sizeof(tank_control_buttons));
+    tank_control_save_failed = false;
+    memset(&expanded_tank, 0, sizeof(expanded_tank));
+    memset(home_power_buttons, 0, sizeof(home_power_buttons));
     mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
     mqtt_message = mqtt_keyboard = mqtt_description = NULL;
-    settings_icon = cv_role = mqtt_role = NULL;
+    settings_icon = NULL;
     settings_host = settings_message = settings_keyboard = settings_sensor = settings_target = NULL;
     details_overlay = NULL;
     details_status = NULL;
@@ -1064,10 +1213,14 @@ void panel_gui_start(void)
     cv_overlay = cv_message = cv_command_message = cv_heating_caption = NULL;
     memset(&expanded_cv, 0, sizeof(expanded_cv));
     settings_overlay = NULL;
-    settings_confirm = NULL;
+    tank_overlay = tank_power_button = cv_power_button = tank_cycle = tank_pump_target = tank_threshold = tank_command_message = NULL;
+    memset(tank_control_buttons, 0, sizeof(tank_control_buttons));
+    tank_control_save_failed = false;
+    memset(&expanded_tank, 0, sizeof(expanded_tank));
+    memset(home_power_buttons, 0, sizeof(home_power_buttons));
     mqtt_overlay = mqtt_mode = mqtt_address = mqtt_address_label = NULL;
     mqtt_message = mqtt_keyboard = mqtt_description = NULL;
-    settings_icon = cv_role = mqtt_role = NULL;
+    settings_icon = NULL;
     settings_host = settings_message = settings_keyboard = settings_sensor = settings_target = NULL;
     details_overlay = NULL;
     details_status = NULL;
@@ -1102,7 +1255,7 @@ void panel_gui_start(void)
     thermostat(screen, 32, 178, false, &thermostats[0]);
     thermostat(screen, 370, 178, true, &thermostats[1]);
 
-    lv_obj_t *readings = box(screen, 32, 574, 656, 82, CARD, 20);
+    lv_obj_t *readings = box(screen, 32, 542, 656, 82, CARD, 20);
     const char *names[] = {"OUTDOOR", "WATER FLOW", "COP"};
     const char *values[] = {"-- °C", "-- l/min", "--"};
     for(int i = 0; i < 3; ++i) {
@@ -1112,8 +1265,8 @@ void panel_gui_start(void)
         if(i > 0) box(readings, i * 219, 18, 1, 46, BORDER, 0);
     }
     for (int source = 0; source < 2; ++source) {
-        connection_dot[source] = box(screen, 34 + source * 338, 684, 8, 8, MUTED, 4);
-        connection_label[source] = label(screen, "", 54 + source * 338, 676, small_font(), MUTED);
+        connection_dot[source] = box(screen, 34 + source * 338, 652, 8, 8, MUTED, 4);
+        connection_label[source] = label(screen, "", 54 + source * 338, 644, small_font(), MUTED);
     }
     refresh(NULL);
     refresh_timer = lv_timer_create(refresh, 1000, NULL);

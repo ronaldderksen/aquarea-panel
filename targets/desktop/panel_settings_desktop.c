@@ -150,6 +150,12 @@ bool panel_settings_listen_save(const char *topic) { return storage_save(topic, 
 bool panel_settings_mqtt_load(char *value, size_t capacity) { return storage_load(value, capacity, "mqtt", ".mqtt"); }
 bool panel_settings_mqtt_save(const char *value) { return storage_save(value, "mqtt", ".mqtt"); }
 
+bool panel_settings_dhw_load(char *value, size_t capacity) { return storage_load(value, capacity, "dhw_delay", ".dhw"); }
+bool panel_settings_dhw_save(const char *value) { return storage_save(value, "dhw_delay", ".dhw"); }
+
+bool panel_settings_tank_load(char *value, size_t capacity) { return storage_load(value, capacity, "tank_target", ".tank"); }
+bool panel_settings_tank_save(const char *value) { return storage_save(value, "tank_target", ".tank"); }
+
 bool panel_settings_network_ready(void) { return true; }
 
 typedef struct { char *body; size_t length, capacity; } response_t;

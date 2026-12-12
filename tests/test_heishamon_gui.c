@@ -12,6 +12,7 @@
 #include "panel_control.h"
 extern bool panel_master_test_allowed;
 
+bool panel_mqtt_broker_publish_tank_goal(int value) { (void)value; return true; }
 /* GUI tests do not run a broker or send pump commands. */
 bool panel_mqtt_broker_publish_command(const char *topic, const char *payload,
                                        uint64_t deadline_ms, uint64_t mqtt_generation)
@@ -20,6 +21,14 @@ bool panel_mqtt_broker_publish_command(const char *topic, const char *payload,
     assert(!"GUI test must not publish pump commands");
     return false;
 }
+
+bool panel_mqtt_broker_publish_owned_command(const char *topic, const char *payload,
+                                             uint64_t deadline, uint64_t generation)
+{ return panel_mqtt_broker_publish_command(topic, payload, deadline, generation); }
+
+bool panel_mqtt_broker_publish_tank_function_command(const char *topic, const char *payload,
+                                                     uint64_t deadline, uint64_t generation)
+{ return panel_mqtt_broker_publish_command(topic, payload, deadline, generation); }
 
 bool panel_mqtt_broker_publish_target(const char *topic, int tenths)
 {
@@ -66,11 +75,59 @@ static void assert_visible_controls(lv_obj_t *root, const lv_area_t *screen)
         assert_visible_controls(lv_obj_get_child(root, i), screen);
 }
 
+static void assert_back_position(lv_obj_t *root, int size)
+{
+    lv_obj_t *text = find_text(root, "Back"); assert(text);
+    lv_obj_update_layout(root);
+    lv_area_t bounds; lv_obj_get_coords(lv_obj_get_parent(text), &bounds);
+    assert(bounds.x1 > size * 3 / 4 && bounds.y1 < size / 10);
+}
+
+static void assert_power_in_reading_card(lv_obj_t *root)
+{
+    lv_obj_t *icon = find_text(root, LV_SYMBOL_POWER); assert(icon);
+    lv_obj_t *button = lv_obj_get_parent(icon), *card = lv_obj_get_parent(button);
+    assert(find_type(card, &lv_arc_class));
+    lv_obj_update_layout(root);
+    lv_area_t bounds, container; lv_obj_get_coords(button, &bounds); lv_obj_get_coords(card, &container);
+    assert(bounds.x1 > container.x1 + (container.x2 - container.x1) * 2 / 3);
+    assert(bounds.y1 >= container.y1 && bounds.y2 < container.y1 + (container.y2 - container.y1) / 4);
+    assert(bounds.x2 <= container.x2);
+}
+
+static void assert_target_between_buttons(lv_obj_t *card, const char *value)
+{
+    lv_obj_t *minus = find_text(card, "-"), *plus = find_text(card, "+"), *target = find_text(card, value);
+    assert(minus && plus && target);
+    lv_obj_update_layout(card);
+    lv_area_t left, right, number;
+    lv_obj_get_coords(lv_obj_get_parent(minus), &left);
+    lv_obj_get_coords(lv_obj_get_parent(plus), &right);
+    lv_obj_get_coords(target, &number);
+    assert(number.x1 > left.x2 && number.x2 < right.x1);
+    assert(number.y1 >= left.y1 && number.y2 <= left.y2);
+}
+
 static void click_text(lv_obj_t *screen, const char *text)
 {
     lv_obj_t *found = find_text(screen, text);
     assert(found);
     lv_obj_send_event(lv_obj_get_parent(found), LV_EVENT_CLICKED, NULL);
+}
+
+static lv_point_t pointer_point;
+static bool pointer_pressed;
+static void read_pointer(lv_indev_t *device, lv_indev_data_t *data)
+{
+    (void)device; data->point = pointer_point; data->state = pointer_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+static void tap_button(lv_indev_t *pointer, lv_obj_t *button)
+{
+    lv_obj_update_layout(lv_screen_active());
+    lv_area_t bounds; lv_obj_get_coords(button, &bounds);
+    pointer_point.x = (bounds.x1 + bounds.x2) / 2; pointer_point.y = (bounds.y1 + bounds.y2) / 2;
+    pointer_pressed = true; lv_indev_read(pointer);
+    pointer_pressed = false; lv_indev_read(pointer);
 }
 
 static void receive(const char *topic, const char *value)
@@ -106,6 +163,16 @@ int main(int argc, char **argv)
     panel_settings_init();
     panel_gui_start();
     lv_obj_t *screen = lv_screen_active();
+    lv_indev_t *pointer = lv_indev_create(); lv_indev_set_type(pointer, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_display(pointer, display); lv_indev_set_read_cb(pointer, read_pointer);
+    lv_obj_t *initial_tank = lv_obj_get_parent(find_text(screen, "TANK"));
+    assert(find_text(initial_tank, "55.0 °C"));
+    assert_target_between_buttons(initial_tank, "55.0 °C");
+    tap_button(pointer, lv_obj_get_parent(find_text(initial_tank, "+")));
+    assert(find_text(initial_tank, "56.0 °C"));
+    tap_button(pointer, lv_obj_get_parent(find_text(initial_tank, "-")));
+    assert(find_text(initial_tank, "55.0 °C"));
+    assert(panel_settings_save_tank_target(48));
     assert(find_text(screen, "Waiting for HeishaMon"));
     receive("LWT", "Online");
     receive("main/Main_Outlet_Temp", "32.25");
@@ -142,6 +209,7 @@ int main(int argc, char **argv)
     lv_obj_t *details = lv_obj_get_parent(find_text(screen, LV_SYMBOL_LIST));
     lv_obj_send_event(details, LV_EVENT_CLICKED, NULL);
     assert(find_text(screen, "Heat pump details"));
+    assert_back_position(lv_obj_get_parent(find_text(screen, "Heat pump details")), size);
     assert(find_text(screen, "622 h") && find_text(screen, "445"));
     assert(find_text(screen, "0 h") && find_text(screen, "1.66 bar"));
     assert(find_text(screen, "3.75 °C") && find_text(screen, "20.0 °C"));
@@ -200,6 +268,19 @@ int main(int argc, char **argv)
         screenshot(display, path);
     }
     assert(panel_heishamon_receive("sensors/living_room/temperature", "19.6", 4, panel_now_ms()));
+    click_text(screen, "TANK");
+    lv_obj_t *tank_settings = lv_obj_get_child(screen, -1);
+    assert(find_text(tank_settings, "Prevent unnecessary tank heating"));
+    lv_obj_t *tank_off = lv_obj_get_parent(find_text(tank_settings, "Off"));
+    lv_obj_t *tank_on = lv_obj_get_parent(find_text(tank_settings, "On"));
+    assert(lv_obj_has_state(tank_off, LV_STATE_CHECKED));
+    assert(!lv_obj_has_state(tank_on, LV_STATE_DISABLED));
+    click_text(tank_settings, "On");
+    assert(lv_obj_has_state(tank_on, LV_STATE_CHECKED));
+    click_text(tank_settings, "Off");
+    assert(lv_obj_has_state(tank_off, LV_STATE_CHECKED));
+    click_text(tank_settings, "On");
+    click_text(tank_settings, "Back");
     // Settings must remain usable while background labels update.
     lv_obj_t *gear = lv_obj_get_parent(find_text(screen, LV_SYMBOL_SETTINGS));
     lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
@@ -209,6 +290,9 @@ int main(int argc, char **argv)
         lv_obj_t *child = lv_obj_get_child(overlay, i);
         if (lv_obj_check_type(child, &lv_textarea_class)) input = child;
     }
+    assert_back_position(overlay, size);
+    assert(!find_text(overlay, "Prevent unnecessary tank heating"));
+    assert(!find_text(overlay, "Save"));
     lv_obj_t *dropdown = NULL;
     for (uint32_t i = 0; i < lv_obj_get_child_count(overlay); ++i) {
         lv_obj_t *child = lv_obj_get_child(overlay, i);
@@ -216,6 +300,7 @@ int main(int argc, char **argv)
     }
     assert(dropdown && strstr(lv_dropdown_get_options(dropdown), "sensors/living_room/temperature"));
     lv_dropdown_set_selected(dropdown, 1);
+    lv_obj_send_event(dropdown, LV_EVENT_VALUE_CHANGED, NULL);
     assert(panel_heishamon_receive("sensors/bedroom/temperature", "18", 2, panel_now_ms()));
     refresh();
     assert(strstr(lv_dropdown_get_options(dropdown), "sensors/bedroom/temperature"));
@@ -223,11 +308,21 @@ int main(int argc, char **argv)
     assert(input && !strcmp(lv_textarea_get_text(input), installer_host ? installer_host : ""));
     lv_textarea_set_text(input, "http://heishamon.local/");
     lv_obj_send_event(input, LV_EVENT_FOCUSED, NULL);
-    lv_obj_send_event(lv_obj_get_parent(find_text(screen, "Save")), LV_EVENT_CLICKED, NULL);
+    lv_obj_t *keyboard = find_type(overlay, &lv_keyboard_class);
+    assert(keyboard);
+    lv_obj_send_event(keyboard, LV_EVENT_READY, NULL);
+    assert(lv_obj_has_flag(keyboard, LV_OBJ_FLAG_HIDDEN));
     assert(!strcmp(lv_textarea_get_text(input), "heishamon.local"));
+    panel_cv_command_snapshot_t saved_control;
+    panel_room_control_input_t saved_room;
     panel_settings_snapshot_t settings;
     panel_settings_snapshot(&settings);
     assert(!strcmp(settings.host, "heishamon.local"));
+    panel_control_snapshot(&saved_control);
+    assert(saved_control.tank_control);
+    lv_textarea_set_text(input, "unfinished.local");
+    lv_obj_send_event(keyboard, LV_EVENT_CANCEL, NULL);
+    assert(!strcmp(lv_textarea_get_text(input), "heishamon.local"));
     panel_room_snapshot_t room;
     panel_room_snapshot(panel_now_ms(), &room);
     assert(!strcmp(room.selected, "sensors/living_room/temperature") && room.temperature.known);
@@ -243,13 +338,15 @@ int main(int argc, char **argv)
     panel_settings_init(); // Simulate reading the persisted address at startup.
     panel_settings_snapshot(&settings);
     assert(!strcmp(settings.host, "heishamon.local"));
+    panel_control_snapshot(&saved_control);
+    assert(saved_control.tank_control);
     panel_room_snapshot(panel_now_ms(), &room);
     assert(!strcmp(room.selected, "sensors/living_room/temperature"));
     lv_textarea_set_text(input, "https://bad.example");
-    lv_obj_send_event(lv_obj_get_parent(find_text(screen, "Save")), LV_EVENT_CLICKED, NULL);
+    lv_obj_send_event(input, LV_EVENT_READY, NULL);
     assert(find_text(screen, "Enter an IP address or hostname, optionally with :port"));
     lv_textarea_set_text(input, "");
-    lv_obj_send_event(lv_obj_get_parent(find_text(screen, "Save")), LV_EVENT_CLICKED, NULL);
+    lv_obj_send_event(input, LV_EVENT_READY, NULL);
     panel_settings_snapshot(&settings);
     assert(!*settings.host);
     receive("main/Error", "H72");
@@ -257,23 +354,27 @@ int main(int argc, char **argv)
     refresh();
     assert(find_text(screen, "Settings") && !find_text(screen, "Flow 35.50 °C"));
     assert(find_text(screen, "19.6") && find_text(screen, "ROOM"));
-    assert(find_text(screen, "Room target") && !find_text(screen, "Water target"));
+    assert(!find_text(screen, "Room target") && !find_text(screen, "Tank target"));
     assert(find_text(screen, "Heat pump fault: H72"));
-    lv_obj_t *back = lv_obj_get_parent(find_text(screen, "Back to home"));
+    lv_obj_t *back = lv_obj_get_parent(find_text(screen, "Back"));
     lv_obj_send_event(back, LV_EVENT_CLICKED, NULL);
     assert(!find_text(screen, "Settings")); // Saved settings leave without a question.
     click_text(screen, "+");
-    panel_settings_snapshot(&settings);
-    assert(settings.room_target_set && settings.room_target_tenths == 205);
+    panel_room_control_input(&saved_room);
+    assert(saved_room.target.known && saved_room.target.value == 20.5f);
     assert(find_text(screen, "20.5 °C") && !find_text(screen, "Back"));
     click_text(screen, "-");
     assert(find_text(screen, "20.0 °C") && !find_text(screen, "Back"));
     click_text(screen, "CV");
     lv_obj_t *expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
-    assert(find_text(expanded, "Room target") && find_text(expanded, "19.6"));
+    assert(!find_text(expanded, "Room target") && find_text(expanded, "19.6"));
+    assert_back_position(expanded, size);
+    assert_power_in_reading_card(expanded);
     assert(!find_text(expanded, "TANK"));
     assert(find_text(expanded, "Room temperature"));
     lv_obj_t *small_cv = lv_obj_get_parent(find_text(screen, "CV"));
+    assert_target_between_buttons(small_cv, "20.0 °C");
+    assert_target_between_buttons(expanded, "20.0 °C");
     lv_obj_t *small_arc = find_type(small_cv, &lv_arc_class);
     lv_obj_t *large_arc = find_type(expanded, &lv_arc_class);
     assert(small_arc && large_arc);
@@ -299,8 +400,8 @@ int main(int argc, char **argv)
     click_text(expanded, "+");
     assert(find_text(expanded, "20.5 °C"));
     assert(!find_text(expanded, "Save") && !find_text(expanded, "Unsaved changes"));
-    panel_settings_snapshot(&settings);
-    assert(settings.room_target_set && settings.room_target_tenths == 205);
+    panel_room_control_input(&saved_room);
+    assert(saved_room.target.known && saved_room.target.value == 20.5f);
     click_text(expanded, "Back");
     assert(!find_text(screen, "Back") && !find_text(screen, "Unsaved changes"));
     assert(find_text(screen, "20.5 °C"));
@@ -321,8 +422,8 @@ int main(int argc, char **argv)
     click_text(expanded, "-");
     click_text(expanded, "Back");
     panel_settings_init();
-    panel_settings_snapshot(&settings);
-    assert(settings.room_target_set && settings.room_target_tenths == 205);
+    panel_room_control_input(&saved_room);
+    assert(saved_room.target.known && saved_room.target.value == 20.5f);
 
     if (settings_screenshot && *settings_screenshot) {
         char home_path[512];
@@ -340,58 +441,35 @@ int main(int argc, char **argv)
     dropdown = find_type(overlay, &lv_dropdown_class);
     assert(input && dropdown);
     lv_textarea_set_text(input, "invalid/host");
-    click_text(screen, "Back to home");
-    assert(find_text(screen, "Unsaved changes"));
-    if (settings_screenshot && *settings_screenshot) {
-        char prompt_path[512];
-        snprintf(prompt_path, sizeof(prompt_path), "%s.prompt.bmp", settings_screenshot);
-        screenshot(display, prompt_path);
-    }
-    click_text(screen, "Keep editing");
-    assert(!find_text(screen, "Unsaved changes"));
-    assert(!strcmp(lv_textarea_get_text(input), "invalid/host"));
-    click_text(screen, "Back to home");
-    click_text(screen, "Save and leave");
+    click_text(screen, "Back");
     assert(find_text(screen, "Settings") && !find_text(screen, "Unsaved changes"));
     assert(find_text(screen, "Enter an IP address or hostname, optionally with :port"));
-    click_text(screen, "Back to home");
-    click_text(screen, "Discard changes");
-    assert(!find_text(screen, "Settings"));
     panel_settings_snapshot(&settings);
-    assert(!*settings.host);
-    lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
-    overlay = lv_obj_get_parent(find_text(screen, "HeishaMon IP / hostname"));
-    input = find_type(overlay, &lv_textarea_class);
-    dropdown = find_type(overlay, &lv_dropdown_class);
-    assert(!*lv_textarea_get_text(input));
-    // Reverting an edit is clean; a sensor-only change also needs confirmation.
-    lv_textarea_set_text(input, "changed.local");
+    assert(!*settings.host); // Invalid input never replaces the saved value.
     lv_textarea_set_text(input, "");
-    click_text(screen, "Back to home");
+    click_text(screen, "Back");
     assert(!find_text(screen, "Settings"));
-    lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
-    overlay = lv_obj_get_parent(find_text(screen, "HeishaMon IP / hostname"));
-    dropdown = find_type(overlay, &lv_dropdown_class);
-    lv_dropdown_set_selected(dropdown, 0);
-    click_text(screen, "Back to home");
-    assert(find_text(screen, "Unsaved changes"));
-    click_text(screen, "Discard changes");
-    panel_room_snapshot(panel_now_ms(), &room);
-    assert(!strcmp(room.selected, "sensors/living_room/temperature"));
     lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
     overlay = lv_obj_get_parent(find_text(screen, "HeishaMon IP / hostname"));
     input = find_type(overlay, &lv_textarea_class);
     dropdown = find_type(overlay, &lv_dropdown_class);
-    lv_textarea_set_text(input, "saved.local");
+    lv_textarea_set_text(input, "changed.local");
+    panel_settings_snapshot(&settings);
+    assert(!*settings.host); // Typing does not reconnect or persist partial text.
+    lv_obj_send_event(input, LV_EVENT_DEFOCUSED, NULL);
+    panel_settings_snapshot(&settings);
+    assert(!strcmp(settings.host, "changed.local"));
     lv_dropdown_set_selected(dropdown, 0);
-    click_text(screen, "Back to home");
-    click_text(screen, "Save and leave");
+    lv_obj_send_event(dropdown, LV_EVENT_VALUE_CHANGED, NULL);
+    panel_room_snapshot(panel_now_ms(), &room);
+    assert(!*room.selected); // Selections apply without leaving the screen.
+    lv_textarea_set_text(input, "saved.local");
+    click_text(screen, "Back");
     assert(!find_text(screen, "Settings"));
     panel_settings_snapshot(&settings);
-    panel_room_snapshot(panel_now_ms(), &room);
-    assert(!strcmp(settings.host, "saved.local") && !*room.selected);
+    assert(!strcmp(settings.host, "saved.local"));
     lv_obj_send_event(gear, LV_EVENT_CLICKED, NULL);
-    click_text(screen, "Back to home");
+    click_text(screen, "Back");
     assert(!find_text(screen, "Settings"));
     receive("LWT", "Offline");
     refresh();
@@ -422,14 +500,11 @@ int main(int argc, char **argv)
     }
     assert(listen_dropdown);
     lv_dropdown_set_selected(listen_dropdown, 1);
-    click_text(screen, "Back to home");
-    assert(find_text(screen, "Unsaved changes"));
-    click_text(screen, "Keep editing");
-    click_text(screen, "Save");
+    lv_obj_send_event(listen_dropdown, LV_EVENT_VALUE_CHANGED, NULL);
     panel_target_snapshot(&room);
     assert(!strcmp(room.selected, listen));
     if (settings_screenshot && *settings_screenshot) screenshot(display, settings_screenshot);
-    click_text(screen, "Back to home");
+    click_text(screen, "Back");
     refresh();
     assert(find_text(screen, "21.6 °C"));
     click_text(screen, "CV");
@@ -468,11 +543,11 @@ int main(int argc, char **argv)
     assert(panel_settings_save_room_target(190));
     panel_control_broker_tick(); // Equality: the publish stub must never be reached.
     refresh();
-    assert(find_text(screen, "Room target / Auto"));
+    assert(!find_text(screen, "Room target"));
     click_text(screen, "CV");
     expanded = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
-    assert(find_text(expanded, "Space heating / Auto"));
-    lv_obj_t *heating_card = lv_obj_get_parent(find_text(expanded, "Space heating / Auto"));
+    assert(find_text(expanded, "Space heating"));
+    lv_obj_t *heating_card = lv_obj_get_parent(find_text(expanded, "Space heating"));
     unsigned heating_buttons = 0;
     for (uint32_t i = 0; i < lv_obj_get_child_count(heating_card); ++i) {
         lv_obj_t *child = lv_obj_get_child(heating_card, i);
@@ -481,7 +556,9 @@ int main(int argc, char **argv)
             ++heating_buttons;
         }
     }
-    assert(heating_buttons == 2);
+    assert(heating_buttons == 0);
+    assert(find_text(expanded, LV_SYMBOL_POWER));
+    assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, LV_SYMBOL_POWER)), LV_STATE_DISABLED));
     assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+")), LV_STATE_DISABLED));
     if (settings_screenshot && *settings_screenshot) {
         char automatic_path[512];
@@ -508,7 +585,7 @@ int main(int argc, char **argv)
     panel_control_broker_tick();
     refresh();
     assert(lv_color_eq(lv_obj_get_style_text_color(settings_symbol, 0), lv_color_hex(0xF0F5F5)));
-    assert(find_text(expanded, "CV follower"));
+    assert(!find_text(expanded, "CV follower") && !find_text(expanded, "CV master"));
     for (uint32_t i = 0; i < lv_obj_get_child_count(heating_card); ++i) {
         lv_obj_t *child = lv_obj_get_child(heating_card, i);
         if (lv_obj_check_type(child, &lv_obj_class) && (find_text(child, "On") || find_text(child, "Off")))
@@ -516,23 +593,86 @@ int main(int argc, char **argv)
     }
     assert(!lv_obj_has_state(lv_obj_get_parent(find_text(expanded, "+1 K")), LV_STATE_DISABLED));
     click_text(expanded, "Back");
+    lv_obj_t *tank_card = lv_obj_get_parent(find_text(screen, "TANK"));
+    assert(find_text(tank_card, "+") && find_text(tank_card, "-"));
+    assert(!lv_obj_has_state(lv_obj_get_parent(find_text(tank_card, "+")), LV_STATE_DISABLED));
+    receive("main/DHW_Target_Temp", "48");
+    receive("main/DHW_Temp", "46");
+    refresh();
+    assert(!lv_obj_has_state(lv_obj_get_parent(find_text(tank_card, "+")), LV_STATE_DISABLED));
+    click_text(tank_card, "+");
+    assert(find_text(tank_card, "49.0 °C") && !find_text(tank_card, "Tank target"));
+    click_text(tank_card, "+");
+    click_text(tank_card, "-");
+    assert(find_text(tank_card, "49.0 °C"));
+    panel_control_broker_stopped();
+    refresh();
+    assert(find_text(tank_card, "49.0 °C"));
+    receive("main/DHW_Heat_Delta", "-8");
+    panel_control_broker_tick(); // Follower: goal state may publish, pump commands may not.
+    refresh();
+    lv_obj_t *home_power = lv_obj_get_parent(find_text(tank_card, LV_SYMBOL_POWER));
+    lv_obj_update_layout(screen);
+    lv_area_t home_bounds, home_power_bounds; lv_obj_get_coords(tank_card, &home_bounds); lv_obj_get_coords(home_power, &home_power_bounds);
+    assert(home_power_bounds.x1 > home_bounds.x1 + (home_bounds.x2 - home_bounds.x1) * 2 / 3);
+    assert(home_power_bounds.y2 < home_bounds.y1 + (home_bounds.y2 - home_bounds.y1) / 4);
+    uint32_t child_count = lv_obj_get_child_count(screen);
+    assert(!lv_obj_has_state(home_power, LV_STATE_DISABLED));
+    tap_button(pointer, home_power);
+    panel_cv_command_snapshot_t home_request; panel_control_snapshot(&home_request);
+    assert(home_request.function_busy && home_request.tank_on && lv_obj_get_child_count(screen) == child_count);
+    panel_control_broker_stopped(); panel_control_broker_tick();
+    click_text(screen, "TANK");
+    lv_obj_t *tank_page = lv_obj_get_child(screen, lv_obj_get_child_count(screen) - 1);
+    assert(find_text(tank_page, "Tank control") && find_text(tank_page, "Pump target"));
+    assert_back_position(tank_page, size);
+    assert_power_in_reading_card(tank_page);
+    assert(find_text(tank_page, "49.0 °C"));
+    assert_target_between_buttons(tank_page, "49.0 °C");
+    tap_button(pointer, lv_obj_get_parent(find_text(tank_page, "+")));
+    assert(find_text(tank_page, "50.0 °C"));
+    tap_button(pointer, lv_obj_get_parent(find_text(tank_page, "-")));
+    assert(find_text(tank_page, "49.0 °C"));
+    lv_obj_update_layout(tank_page);
+    lv_area_t tank_bounds; lv_obj_get_coords(tank_page, &tank_bounds);
+    assert_visible_controls(tank_page, &tank_bounds);
+    lv_obj_t *tank_power = lv_obj_get_parent(find_text(tank_page, LV_SYMBOL_POWER));
+    assert(!lv_obj_has_state(tank_power, LV_STATE_DISABLED));
+    if (settings_screenshot && *settings_screenshot) {
+        char tank_path[512]; snprintf(tank_path, sizeof(tank_path), "%s.tank.bmp", settings_screenshot);
+        screenshot(display, tank_path);
+    }
+    tap_button(pointer, tank_power);
+    panel_cv_command_snapshot_t tank_request; panel_control_snapshot(&tank_request);
+    assert(tank_request.function_busy && tank_request.tank_on); // No optimistic pump state.
+    panel_control_broker_stopped();
+    tap_button(pointer, lv_obj_get_parent(find_text(tank_page, "Back")));
+    assert(!find_text(screen, "Tank control"));
     click_text(screen, LV_SYMBOL_SETTINGS);
     click_text(screen, "MQTT");
     lv_obj_t *mqtt_page = lv_obj_get_parent(find_text(screen, "MQTT settings"));
     lv_obj_t *mqtt_dropdown = find_type(mqtt_page, &lv_dropdown_class);
     lv_obj_t *mqtt_input = find_type(mqtt_page, &lv_textarea_class);
+    assert_back_position(mqtt_page, size);
     assert(mqtt_dropdown && mqtt_input && lv_obj_has_flag(mqtt_input, LV_OBJ_FLAG_HIDDEN));
     lv_dropdown_set_selected(mqtt_dropdown, 1);
     lv_obj_send_event(mqtt_dropdown, LV_EVENT_VALUE_CHANGED, NULL);
     assert(!lv_obj_has_flag(mqtt_input, LV_OBJ_FLAG_HIDDEN));
-    click_text(mqtt_page, "Save");
+    lv_obj_send_event(mqtt_input, LV_EVENT_READY, NULL);
     assert(find_text(mqtt_page, "Enter a broker IP address or hostname, optionally with :port"));
     panel_settings_snapshot(&settings);
     assert(!settings.mqtt_external);
     lv_textarea_set_text(mqtt_input, "localhost:41383");
-    click_text(mqtt_page, "Save");
+    panel_settings_snapshot(&settings);
+    assert(!settings.mqtt_external);
+    assert(!find_text(mqtt_page, "Save"));
+    lv_obj_send_event(mqtt_input, LV_EVENT_READY, NULL);
     panel_settings_snapshot(&settings);
     assert(settings.mqtt_external && !strcmp(settings.mqtt_address, "localhost:41383"));
+    unsigned mqtt_revision = settings.mqtt_revision;
+    lv_obj_send_event(mqtt_input, LV_EVENT_DEFOCUSED, NULL);
+    panel_settings_snapshot(&settings);
+    assert(settings.mqtt_revision == mqtt_revision);
     if (settings_screenshot && *settings_screenshot) {
         char mqtt_path[512];
         snprintf(mqtt_path, sizeof(mqtt_path), "%s.mqtt.bmp", settings_screenshot);
@@ -540,22 +680,20 @@ int main(int argc, char **argv)
     }
     lv_dropdown_set_selected(mqtt_dropdown, 0);
     lv_obj_send_event(mqtt_dropdown, LV_EVENT_VALUE_CHANGED, NULL);
-    click_text(mqtt_page, "Back to settings");
-    assert(find_text(mqtt_page, "Unsaved changes"));
-    click_text(mqtt_page, "Discard changes");
+    click_text(mqtt_page, "Back");
     assert(!find_text(screen, "MQTT settings"));
     click_text(screen, "MQTT");
     mqtt_page = lv_obj_get_parent(find_text(screen, "MQTT settings"));
     mqtt_dropdown = find_type(mqtt_page, &lv_dropdown_class);
-    assert(lv_dropdown_get_selected(mqtt_dropdown) == 1);
+    assert(lv_dropdown_get_selected(mqtt_dropdown) == 0);
     mqtt_input = find_type(mqtt_page, &lv_textarea_class);
     lv_textarea_set_text(mqtt_input, "invalid/path");
     lv_dropdown_set_selected(mqtt_dropdown, 0);
     lv_obj_send_event(mqtt_dropdown, LV_EVENT_VALUE_CHANGED, NULL);
-    click_text(mqtt_page, "Save");
+    lv_obj_send_event(mqtt_input, LV_EVENT_READY, NULL);
     panel_settings_snapshot(&settings);
     assert(!settings.mqtt_external);
-    click_text(mqtt_page, "Back to settings");
+    click_text(mqtt_page, "Back");
     assert(!find_text(screen, "MQTT settings"));
     lv_deinit();
     SDL_Quit();

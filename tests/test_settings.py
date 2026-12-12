@@ -21,12 +21,32 @@ DESKTOP = ROOT / "build/desktop"
 HARNESS = r'''
 #define _POSIX_C_SOURCE 200809L
 #include "panel_settings.h"
+#undef panel_settings_tank_save
+#include "panel_settings_platform.h"
+#include <stdatomic.h>
+#include <time.h>
+#include "panel_control.h"
 #include "panel_heishamon.h"
 #include "panel_time.h"
 #include "cJSON.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+static bool applied_dhw;
+static atomic_bool slow_write;
+bool delayed_tank_save(const char *text) {
+    if (!strcmp(text, "58")) {
+        atomic_store(&slow_write, true);
+        nanosleep(&(struct timespec){.tv_nsec = 300000000}, NULL);
+    }
+    return panel_settings_tank_save(text);
+}
+void panel_control_set_tank_control(bool enabled) { applied_dhw = enabled; }
+void panel_control_snapshot(panel_cv_command_snapshot_t *state) {
+    memset(state, 0, sizeof(*state));
+    panel_tank_goal_t goal; panel_tank_goal_snapshot(&goal);
+    state->tank_target_known = goal.known; state->tank_target = goal.value;
+}
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     const char *expiry = getenv("AQUAREA_TEST_STALE_MS");
@@ -37,6 +57,12 @@ int main(void) {
         command[strcspn(command, "\n")] = 0;
         bool ok = true;
         if (!strcmp(command, "start")) ok = panel_settings_start();
+        else if (!strncmp(command, "goal_mqtt ", 10)) {
+            char topic[160]; panel_tank_goal_topic(topic, sizeof(topic));
+            ok = panel_heishamon_receive(topic, command + 10, strlen(command + 10), panel_now_ms());
+        }
+        else if (!strncmp(command, "tank ", 5)) ok = panel_settings_save_tank_target(atoi(command + 5));
+        else if (!strncmp(command, "dhw ", 4)) ok = panel_settings_save_independent_tank_control(atoi(command + 4) != 0);
         else if (!strncmp(command, "external ", 9)) ok = panel_settings_save_mqtt(true, command + 9);
         else if (!strcmp(command, "internal")) ok = panel_settings_save_mqtt(false, "");
         else if (!strncmp(command, "listen ", 7)) ok = panel_settings_save_target_topic(command + 7);
@@ -63,6 +89,11 @@ int main(void) {
         panel_settings_snapshot(&state);
         cJSON *root = cJSON_CreateObject();
         cJSON_AddBoolToObject(root, "ok", ok);
+        cJSON_AddBoolToObject(root, "dhw", applied_dhw);
+        cJSON_AddBoolToObject(root, "slow_write", atomic_load(&slow_write));
+        panel_tank_goal_t tank_goal; panel_tank_goal_snapshot(&tank_goal);
+        cJSON_AddBoolToObject(root, "tank_known", tank_goal.known);
+        cJSON_AddNumberToObject(root, "tank_goal", tank_goal.value);
         panel_room_snapshot_t room;
         panel_room_snapshot(panel_now_ms(), &room);
         cJSON_AddStringToObject(root, "room_topic", room.selected);
@@ -73,11 +104,11 @@ int main(void) {
         cJSON_AddBoolToObject(root, "mqtt_external", state.mqtt_external);
         cJSON_AddStringToObject(root, "mqtt_address", state.mqtt_address);
         cJSON_AddNumberToObject(root, "mqtt_revision", state.mqtt_revision);
-        cJSON_AddBoolToObject(root, "target_set", state.room_target_set);
-        cJSON_AddNumberToObject(root, "target", state.room_target_tenths);
+        panel_room_control_input_t input;
+        panel_room_control_input(&input);
+        cJSON_AddBoolToObject(root, "target_set", input.target.known);
+        cJSON_AddNumberToObject(root, "target", (int)(input.target.value * 10 + 0.5f));
         cJSON_AddStringToObject(root, "status", state.status);
-        cJSON_AddBoolToObject(root, "loading", state.loading);
-        cJSON_AddNumberToObject(root, "loaded_ms", (double)state.loaded_ms);
         panel_hm_snapshot_t model;
         panel_heishamon_snapshot(panel_now_ms(), &model);
         cJSON_AddBoolToObject(root, "known", model.fields[PANEL_HM_ZONE_SENSOR].known);
@@ -104,6 +135,67 @@ int main(void) {
 
 
 class SettingsTest(unittest.TestCase):
+    def test_invalid_saved_tank_goal_never_adopts_lowered_pump_target(self):
+        self.path.parent.mkdir(parents=True)
+        Path(str(self.path) + ".dhw").write_text("aquarea-settings-v1\ndhw_delay=1\n")
+        saved = Path(str(self.path) + ".tank")
+        for value in (b"39", b"76", b"55.0", b"55\0extra", b"55\nextra", b"9" * 100):
+            saved.write_bytes(b"aquarea-settings-v1\ntank_target=" + value + b"\n")
+            probe = self.probe()
+            self.assertEqual(self.command(probe)["tank_goal"], 55)
+            self.assertEqual(self.command(probe, "mqtt main/DHW_Target_Temp 53")["tank_goal"], 55)
+
+    def test_tank_goal_is_persistent_and_independent_from_pump_feedback(self):
+        probe = self.probe()
+        self.assertEqual(self.command(probe)["tank_goal"], 55)
+        self.assertTrue(self.command(probe, "tank 55")["ok"])
+        for value in ("53", "40", "75", "bad"):
+            state = self.command(probe, "mqtt main/DHW_Target_Temp " + value)
+            self.assertTrue(state["tank_known"])
+            self.assertEqual(state["tank_goal"], 55)
+        self.assertEqual(self.command(self.probe())["tank_goal"], 55)
+        for value in (39, 76):
+            self.assertFalse(self.command(probe, f"tank {value}")["ok"])
+        self.command(probe, "start")
+        self.command(probe, "goal_mqtt 57")
+        saved = Path(str(self.path) + ".tank")
+        self.wait(probe, lambda state: saved.read_text().endswith("tank_target=57\n"))
+        self.assertEqual(self.command(self.probe())["tank_goal"], 57)
+        self.assertEqual(self.command(probe, "goal_mqtt nan")["tank_goal"], 57)
+
+    def test_local_edit_during_slow_mqtt_save(self):
+        probe = self.probe()
+        self.command(probe, "goal_mqtt 58")
+        self.command(probe, "start")
+        self.wait(probe, lambda s: s["slow_write"])
+        self.assertTrue(self.command(probe, "tank 61")["ok"])
+        self.assertEqual(self.command(probe, "stop")["tank_goal"], 61)
+        self.assertEqual(self.command(self.probe())["tank_goal"], 61)
+
+    def test_startup_restores_goal_after_configuring_model(self):
+        for source in ("main/main.c", "targets/desktop/main.c"):
+            code = (ROOT / source).read_text()
+            self.assertLess(code.index("panel_heishamon_configure("), code.index("panel_settings_init()"))
+        self.assertTrue(self.command(self.probe(), "tank 60")["ok"])
+        self.assertEqual(self.command(self.probe())["tank_goal"], 60)
+
+    def test_independent_tank_control_defaults_off_and_persists(self):
+        probe = self.probe()
+        self.assertFalse(self.command(probe)["dhw"])
+        self.assertTrue(self.command(probe, "tank 55")["ok"])
+        enabled = self.command(probe, "dhw 1")
+        self.assertTrue(enabled["ok"] and enabled["dhw"])
+        self.assertTrue(self.command(self.probe())["dhw"])
+        disabled = self.command(probe, "dhw 0")
+        self.assertTrue(disabled["ok"])
+        self.assertFalse(disabled["dhw"])
+        self.assertFalse(self.command(self.probe())["dhw"])
+        saved = Path(str(self.path) + ".dhw")
+        for value in (b"aquarea-settings-v1\ndhw_delay=yes\n", b"bad header", b"aquarea-settings-v1\ndhw_delay=1\0extra\n"):
+            saved.write_bytes(value)
+            restored = self.command(self.probe())
+            self.assertFalse(restored["dhw"])
+
     def test_mqtt_mode_address_validation_and_persistence(self):
         probe = self.probe()
         original = self.command(probe)
@@ -142,6 +234,7 @@ class SettingsTest(unittest.TestCase):
             *shlex.split(os.environ.get("HOST_CC", "cc")), "-std=c11", "-pthread",
             "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "main"),
             "-I", str(DESKTOP / "_deps/panel_cjson-src"), str(source),
+            "-Dpanel_settings_tank_save=delayed_tank_save", str(ROOT / "main/panel_settings.c"),
             str(DESKTOP / "libaquarea_settings.a"), str(ROOT / "main/panel_heishamon.c"), str(DESKTOP / "libaquarea_cjson.a"),
             *curl_flags, "-lm", "-o", str(cls.binary),
         ], check=True)
@@ -229,6 +322,7 @@ class SettingsTest(unittest.TestCase):
             (17,"Powerful_Mode_Time",0),(18,"Quiet_Mode_Level",0),(139,"Heating_Control",0),
             (5,"Main_Inlet_Temp",28.5),(6,"Main_Outlet_Temp",32.25),(7,"Main_Target_Temp",32),
             (8,"Compressor_Freq",38),(9,"DHW_Target_Temp",48),(10,"DHW_Temp",46),
+            (22,"DHW_Heat_Delta",-8),
             (11,"Operations_Hours",4294967295),(12,"Operations_Counter",445),(14,"Outside_Temp",7),
             (15,"Heat_Power_Production",4800),(16,"Heat_Power_Consumption",1200),
             (20,"ThreeWay_Valve_State",0),(26,"Defrosting_State",0),(27,"Z1_Heat_Request_Temp",-4),
@@ -301,7 +395,7 @@ class SettingsTest(unittest.TestCase):
             probe = self.probe(log=log)
             self.command(probe, "save " + server.host)
             self.command(probe, "start")
-            self.wait(probe, lambda s: s["loaded_ms"] > 0)
+            self.wait(probe, lambda s: s["http_connected"])
             self.command(probe, "stop")
             log.seek(0)
             lines = log.read().splitlines()
@@ -326,7 +420,6 @@ class SettingsTest(unittest.TestCase):
         self.command(probe, "start")
         state = self.wait(probe, lambda s: s["http_failed"])
         self.assertFalse(state["http_connected"])
-        self.assertEqual(state["loaded_ms"], 0)
         requests = list(server.requests)
         time.sleep(0.3)
         self.assertEqual(server.requests, requests)  # Unsupported values obey the retry interval.
@@ -349,7 +442,7 @@ class SettingsTest(unittest.TestCase):
                 probe = self.probe()
                 self.command(probe, "save " + server.host)
                 self.command(probe, "start")
-                state = self.wait(probe, lambda s: s["loaded_ms"] > 0)
+                state = self.wait(probe, lambda s: s["http_connected"])
                 self.assertTrue(state["cop_known"])
                 self.assertEqual(state["cop"], 4)
                 self.assertEqual(server.requests.count("/json?topic=TOP15"), 1)
@@ -362,7 +455,7 @@ class SettingsTest(unittest.TestCase):
         probe = self.probe()
         self.command(probe, "save " + server.host)
         self.command(probe, "start")
-        state = self.wait(probe, lambda s: s["loaded_ms"] > 0)
+        state = self.wait(probe, lambda s: s["http_connected"])
         self.assertFalse(state["known"])
         self.assertFalse(state["hours_known"])
         self.assertFalse(state["flow_known"])
@@ -401,7 +494,7 @@ class SettingsTest(unittest.TestCase):
         self.wait(probe, lambda s: s["known"])
         server.value = 3
         self.command(probe, "reload")
-        self.assertEqual(self.wait(probe, lambda s: s["known"] and s["loaded_ms"] > 0)["value"], 3)
+        self.assertEqual(self.wait(probe, lambda s: s["known"] and s["value"] == 3 and s["http_connected"])["value"], 3)
         self.assertEqual(server.requests, ["/json", "/json?topic=TOP111"] * 2)
         cleared = self.command(probe, "save ")
         self.assertEqual(cleared["host"], "")
@@ -510,7 +603,7 @@ class SettingsTest(unittest.TestCase):
         probe = self.probe()
         self.command(probe, "save " + server.host)
         self.command(probe, "start")
-        state = self.wait(probe, lambda s: s["loaded_ms"] > 0)
+        state = self.wait(probe, lambda s: s["http_connected"])
         self.assertTrue(state["known"])
         self.assertEqual(state["flow"], 32.25)
         self.assertEqual(state["power_source"], 2)
@@ -525,12 +618,12 @@ class SettingsTest(unittest.TestCase):
         self.assertTrue(server.arrived.wait(2))
         changed = self.command(probe, "mqtt main/Main_Outlet_Temp 44.5")
         self.assertEqual(changed["flow"], 44.5)
-        state = self.wait(probe, lambda s: s["loaded_ms"] > 0)
+        state = self.wait(probe, lambda s: s["http_connected"])
         self.assertEqual(state["flow"], 44.5)  # Delayed HTTP still contained 32.25.
         self.assertEqual(self.command(probe, "mqtt main/Main_Outlet_Temp 45")["flow"], 45)
         server.delay = 0
         self.command(probe, "reload")
-        state = self.wait(probe, lambda s: s["loaded_ms"] > 0)
+        state = self.wait(probe, lambda s: s["http_connected"] and s["flow"] == 32.25)
         self.assertEqual(state["flow"], 32.25)  # A newer HTTP request updates the same slot.
         self.assertEqual(self.command(probe, "mqtt main/Z1_Sensor_Settings 3")["value"], 3)
 
@@ -539,7 +632,7 @@ class SettingsTest(unittest.TestCase):
         probe = self.probe(stale_ms=1000)
         self.command(probe, "save " + server.host)
         self.command(probe, "start")
-        first = self.wait(probe, lambda s: s["loaded_ms"] > 0)
+        self.wait(probe, lambda s: s["http_connected"])
         server.values[5]["Value"] = 30
         deadline = time.monotonic() + 1.4
         while time.monotonic() < deadline:
@@ -547,7 +640,7 @@ class SettingsTest(unittest.TestCase):
             time.sleep(0.1)
         state = self.command(probe)
         self.assertEqual(state["flow"], 42)
-        self.assertGreater(state["loaded_ms"], first["loaded_ms"])
+        self.assertTrue(state["http_connected"])
         self.assertEqual(server.requests, ["/json", "/json"])
         # Fresh MQTT continues to update the same slot after the HTTP fallback.
         self.assertEqual(self.command(probe, "mqtt main/Main_Outlet_Temp 43")["flow"], 43)
@@ -573,7 +666,7 @@ class SettingsTest(unittest.TestCase):
         probe = self.probe()
         self.command(probe, "save " + server.host)
         self.command(probe, "start")
-        state = self.wait(probe, lambda s: s["loaded_ms"] > 0)
+        state = self.wait(probe, lambda s: s["http_connected"])
         self.assertFalse(state["known"])
         self.assertFalse(state["flow_known"])
         self.assertFalse(self.command(probe, "mqtt main/Main_Outlet_Temp 127")["flow_known"])

@@ -56,7 +56,7 @@ static int client_connected(const char *client, const char *username, const char
     return 0;
 }
 
-void panel_mqtt_received(const char *client, const char *topic, const void *data, int length, int qos, int retain)
+void panel_mqtt_received(const char *client, const char *topic, const void *data, int length, int qos, int retain, bool external)
 {
     char escaped_payload[4 * PAYLOAD_LOG_LIMIT + 1];
     char escaped_topic[4 * TOPIC_LOG_LIMIT + 1];
@@ -73,13 +73,14 @@ void panel_mqtt_received(const char *client, const char *topic, const void *data
              client_length > CLIENT_LOG_LIMIT ? " [client truncated]" : "");
     if (length >= 0) {
         panel_master_receive(topic, data, (size_t)length);
-        panel_heishamon_receive(topic, data, (size_t)length, panel_now_ms());
+        /* Internal publishers set retain on live messages too. */
+        panel_heishamon_receive_mqtt(topic, data, (size_t)length, panel_now_ms(), external && retain);
     }
 }
 
 static void received_message(char *client, char *topic, char *data, int length, int qos, int retain)
 {
-    panel_mqtt_received(client, topic, data, length, qos, retain);
+    panel_mqtt_received(client, topic, data, length, qos, retain, false);
 }
 
 int panel_mqtt_broker_run(void)
@@ -104,14 +105,14 @@ void panel_mqtt_broker_stop(void)
     mosq_broker_stop();
 }
 
-bool panel_mqtt_broker_publish_command(const char *topic, const char *payload,
-                                       uint64_t deadline_ms, uint64_t mqtt_generation)
+static bool publish_command(const char *topic, const char *payload,
+                            uint64_t deadline_ms, uint64_t mqtt_generation, bool owned, bool manual_tank)
 {
     const char *suffix = "/commands/SetOperationMode";
     size_t length = strlen(topic), ending = strlen(suffix);
     bool cv = length > ending && !strcmp(topic + length - ending, suffix);
     bool success = panel_now_ms() < deadline_ms &&
-        (cv ? panel_master_queue_cv(topic, payload, deadline_ms, mqtt_generation) : panel_mqtt_publish(topic, payload));
+        ((owned || (cv && !manual_tank)) ? panel_master_queue_cv(topic, payload, deadline_ms, mqtt_generation) : panel_mqtt_publish(topic, payload));
     char escaped_topic[4 * TOPIC_LOG_LIMIT + 1], escaped_payload[4 * PAYLOAD_LOG_LIMIT + 1];
     size_t topic_length = limited_length(topic, TOPIC_LOG_LIMIT);
     size_t payload_length = limited_length(payload, PAYLOAD_LOG_LIMIT);
@@ -122,6 +123,23 @@ bool panel_mqtt_broker_publish_command(const char *topic, const char *payload,
              topic_length > TOPIC_LOG_LIMIT ? " [topic truncated]" : "",
              payload_length > PAYLOAD_LOG_LIMIT ? " [payload truncated]" : "");
     return success;
+}
+
+bool panel_mqtt_broker_publish_command(const char *topic, const char *payload,
+                                       uint64_t deadline_ms, uint64_t mqtt_generation)
+{
+    return publish_command(topic, payload, deadline_ms, mqtt_generation, false, false);
+}
+bool panel_mqtt_broker_publish_owned_command(const char *topic, const char *payload,
+                                             uint64_t deadline_ms, uint64_t mqtt_generation)
+{
+    return publish_command(topic, payload, deadline_ms, mqtt_generation, true, false);
+}
+
+bool panel_mqtt_broker_publish_tank_function_command(const char *topic, const char *payload,
+                                                     uint64_t deadline_ms, uint64_t mqtt_generation)
+{
+    return publish_command(topic, payload, deadline_ms, mqtt_generation, false, true);
 }
 
 bool panel_mqtt_broker_publish_target(const char *topic, int tenths)
@@ -135,5 +153,20 @@ bool panel_mqtt_broker_publish_target(const char *topic, int tenths)
     MQTT_LOG("TX TARGET topic=\"%s\" payload=\"%s\" qos=0 retain=1 result=%s%s",
              escaped_topic, payload, success ? "queued" : "failed",
              length > TOPIC_LOG_LIMIT ? " [topic truncated]" : "");
+    return success;
+}
+
+bool panel_mqtt_broker_publish_tank_goal(int value)
+{
+    char topic[PANEL_HEISHAMON_PREFIX_MAX + 48], payload[8];
+    if (value < PANEL_TANK_TARGET_MIN || value > PANEL_TANK_TARGET_MAX ||
+        !panel_tank_goal_topic(topic, sizeof(topic))) return false;
+    snprintf(payload, sizeof(payload), "%d", value);
+    bool success = panel_mqtt_publish_target(topic, payload);
+    char escaped_topic[4 * TOPIC_LOG_LIMIT + 1];
+    size_t length = limited_length(topic, TOPIC_LOG_LIMIT);
+    escape(topic, length, TOPIC_LOG_LIMIT, escaped_topic);
+    MQTT_LOG("TX TANK GOAL topic=\"%s\" payload=\"%s\" qos=0 retain=1 result=%s",
+             escaped_topic, payload, success ? "queued" : "failed");
     return success;
 }

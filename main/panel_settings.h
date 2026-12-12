@@ -7,10 +7,6 @@
 typedef struct {
     char host[PANEL_SETTINGS_HOST_MAX + 1];
     char status[128];
-    bool room_target_set;
-    int room_target_tenths;
-    bool loading;
-    uint64_t loaded_ms;
     bool mqtt_external;
     char mqtt_address[PANEL_SETTINGS_HOST_MAX + 1];
     unsigned mqtt_revision;
@@ -40,3 +36,9 @@ bool panel_settings_save_room_target(int tenths);
 
 /* Empty keeps the room target local; otherwise receive and publish on this topic. */
 bool panel_settings_save_target_topic(const char *topic);
+
+/* Independent tank target regulation; default disabled. */
+bool panel_settings_save_independent_tank_control(bool enabled);
+
+bool panel_settings_save_tank_target(int value);
+bool panel_settings_adjust_tank_target(int step);

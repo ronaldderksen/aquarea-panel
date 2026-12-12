@@ -43,7 +43,7 @@ static void invalidate_transport(void)
 
 static void client_received(const char *topic, const void *data, int length, int qos, int retain)
 {
-    if (current()) panel_mqtt_received("external", topic, data, length, qos, retain);
+    if (current()) panel_mqtt_received("external", topic, data, length, qos, retain, true);
 }
 
 static void client_disconnected(void)

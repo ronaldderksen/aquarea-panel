@@ -18,4 +18,14 @@ bool panel_mqtt_broker_publish_command(const char *topic, const char *payload,
 bool panel_mqtt_broker_publish_target(const char *topic, int tenths);
 /* Shared bounded diagnostics and model parsing for broker/client adapters. */
 void panel_mqtt_received(const char *client, const char *topic, const void *payload,
-                         int length, int qos, int retain);
+                         int length, int qos, int retain, bool external);
+
+/* Retained UI goal, never a heat-pump command. */
+bool panel_mqtt_broker_publish_tank_goal(int value);
+
+/* Automatic controls use the exclusive master connection. */
+bool panel_mqtt_broker_publish_owned_command(const char *topic, const char *payload,
+                                             uint64_t deadline_ms, uint64_t mqtt_generation);
+
+bool panel_mqtt_broker_publish_tank_function_command(const char *topic, const char *payload,
+                                                     uint64_t deadline_ms, uint64_t mqtt_generation);

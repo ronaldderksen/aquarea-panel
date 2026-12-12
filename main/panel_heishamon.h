@@ -21,7 +21,7 @@ typedef enum {
     PANEL_HM_WATER_PRESSURE, PANEL_HM_CONTROLLER_TEMP,
     PANEL_HM_HEATING_MODE, PANEL_HM_ZONE_REQUEST,
     PANEL_HM_ZONE_SENSOR,
-    PANEL_HM_HEATING_CONTROL, PANEL_HM_QUIET, PANEL_HM_POWERFUL,
+    PANEL_HM_HEATING_CONTROL, PANEL_HM_QUIET, PANEL_HM_POWERFUL, PANEL_HM_TANK_DELTA,
     PANEL_HM_FIELD_COUNT,
 } panel_hm_field_t;
 
@@ -97,7 +97,12 @@ typedef struct {
 /* Configure before starting the broker; resets the bounded current-value model. */
 bool panel_heishamon_configure(const char *prefix, uint64_t stale_ms);
 /* Payloads are length-delimited, not necessarily strings. No GUI calls here. */
-bool panel_heishamon_receive(const char *topic, const void *payload, size_t length, uint64_t now_ms);
+bool panel_heishamon_receive_mqtt(const char *topic, const void *payload, size_t length,
+                                 uint64_t now_ms, bool replay);
+static inline bool panel_heishamon_receive(const char *topic, const void *payload, size_t length, uint64_t now_ms)
+{
+    return panel_heishamon_receive_mqtt(topic, payload, length, now_ms, false);
+}
 void panel_heishamon_snapshot(uint64_t now_ms, panel_hm_snapshot_t *snapshot);
 void panel_heishamon_transport_lost(void);
 
@@ -142,3 +147,14 @@ uint64_t panel_heishamon_mqtt_revision(panel_hm_field_t field, int expected, boo
 /* Configured local command topic; no broker/proxy address belongs in the model. */
 bool panel_heishamon_command_topic(const char *command, char *topic, size_t capacity);
 bool panel_heishamon_prefix(char *output, size_t capacity);
+
+/* User tank goal: independent of the pump's operational DHW target. */
+typedef struct { bool known; int value; uint64_t revision; } panel_tank_goal_t;
+void panel_tank_goal_snapshot(panel_tank_goal_t *goal);
+void panel_tank_goal_restore(int value, bool known);
+bool panel_tank_goal_set(int value);
+bool panel_tank_goal_topic(char *topic, size_t capacity);
+bool panel_tank_goal_publication(int *value, uint64_t *revision);
+void panel_tank_goal_published(uint64_t revision);
+bool panel_tank_goal_save(int *value, uint64_t *revision);
+void panel_tank_goal_saved(uint64_t revision);

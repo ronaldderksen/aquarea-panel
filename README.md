@@ -234,9 +234,10 @@ not add historical logging, energy integration, or a database.
 Open **Settings > MQTT** to choose **Internal broker** (the default) or
 **External broker**. The choice and external address persist across restarts.
 Choose External broker, enter an IP address or hostname (optionally `:port`,
-default `1883`), and press **Save**. Saving stops the internal listener before
-connecting to that server. Choosing Internal broker and saving stops the
-external client and starts the panel's listener again. No application restart
+default `1883`), then finish editing with Enter, the keyboard checkmark, or Back.
+The valid address is saved automatically and the internal listener stops before
+connecting to that server. Choosing Internal broker applies immediately, stops
+the external client and starts the panel's listener again. No application restart
 is needed for normal mode changes.
 
 Both modes receive HeishaMon readings, room sensors and shared room targets,
@@ -250,8 +251,8 @@ When multiple panels control the same heat pump, connect them to **the same
 MQTT broker** and use the same HeishaMon prefix. The newest panel to join becomes
 **CV master**. Only that panel can switch space heating on/off, including the
 automatic room controller. All other UI controls remain available on followers.
-The master's settings icon is orange; Settings > MQTT also shows the master and
-local panel IDs. An ordinary reconnect does not take control from a healthy
+The controlling panel's settings icon is orange. No role labels or panel IDs are
+shown in the UI. An ordinary reconnect does not take control from a healthy
 master. If the master disappears, a follower takes over after about 12–15 seconds.
 
 The common broker may be an external server, or one panel's internal broker with
@@ -317,27 +318,69 @@ With None selected, changes remain local. Selecting a topic or loading saved
 preferences does not publish an initial value; only explicit local target edits
 publish. Incoming target values remain in RAM and can replace a local edit.
 
-With a selected, valid room sensor and a valid target, the panel controls space
-heating automatically: above the target selects DHW-only, below selects Heat+DHW.
-Exact equality keeps the present state; no extra temperature deadband is added.
-The UI shows **Auto** and disables the manual space-heating buttons while the
-room controller has valid operating conditions. Target +/- remains available.
-The pump must be on, have fresh MQTT connectivity and a known supported mode,
-and report no active defrost or known fault. Missing or invalid room/target data
-suspends automatic commands. Existing room-sensor readings still have no expiry.
+With a valid room sensor and target, the panel turns space heating on below
+the target and off above it. At the target it keeps the current state. Tank
+operation stays unchanged. Selecting **CV Off** manually pauses room regulation
+until you select **CV On** again.
 
-Each demand change or room configuration change permits one automatic request;
-unchanged readings and confirmation failures do not cause repeated commands.
-A pending request finishes or times out before a changed room demand is applied.
-The controller waits for valid readings after startup or reconnection. It never
-sends a heat-pump power-on command or changes cooling/auto operating modes.
-Switching Heat+DHW and DHW-only may start a tank cycle on the heat pump even
-above its ordinary reheat threshold; that behavior is not worked around here.
+If the tank is already off, automatic room control can turn the pump off and
+resume heating after its own confirmed shutdown. This requires the same MQTT
+session and uninterrupted master ownership. Switching the tank off manually
+does not give room control permission to restart the pump. Automatic room
+control leaves cooling and Auto modes unchanged.
+
+The controller needs fresh MQTT feedback, a supported operating mode, known
+power and defrost states, and no active defrost or known fault. Missing room
+readings or targets suspend automatic commands. Room sensor values can remain
+unchanged indefinitely. Each change in demand or room configuration permits
+one automatic request. Unchanged readings and timeouts do not trigger retries.
+
+In Tank details, **Prevent unnecessary tank heating** enables independent tank
+regulation. It is off by default. The UI tank target is a separate, saved
+preference, initially 55 °C when no valid preference exists. Pump feedback never
+overwrites it. Tank +/- changes it in 1 °C steps, including offline or while a
+command is pending. Values stay within 40–75 °C.
+
+With a UI goal of 55 °C and a DHW delta of -8 K, the resting pump target is
+**47 °C**. When the measured tank reaches **47 °C or lower**, the panel requests
+**55 °C** and stays in that heating phase until the tank reaches the current UI
+goal once. During that phase, +/- changes are also followed by the pump target.
+After reaching the UI goal, the pump target returns to the resting target.
+The pump command is limited to its supported 40–75 °C range; the hysteresis
+threshold itself still uses the full received delta. CV changes have no tank
+preparation, timer, temperature adjustment or dependency on tank data.
+
+Only the current master sends autonomous tank targets. If DHW is externally Off,
+the regulation sends no pump commands and never enables DHW. The UI goal remains
+editable. Missing/stale data, faults, defrost or no master suspend automatic
+writes. An unconfirmed target is not repeatedly sent with unchanged inputs.
+Disabling the setting returns the pump target to the UI goal when DHW is enabled.
+This also waits for defrost to end and any reported fault to clear.
+
+Tap **CV** or **TANK** for its control screen. Both home widgets and their expanded controls have a physical power icon at
+the top right inside the card containing the temperature arc, including the
+expanded CV/Tank views. On every secondary screen, **Back** stays at the far top
+right of the screen. Active power icons use
+the CV/tank accent color; Off uses a muted icon. CV switching requires the master; Tank switching also
+works on followers. Switching Tank Off preserves heating/cooling. When both
+functions are Off, the pump is powered off; enabling one selects its operating
+mode before powering on. Each step waits for fresh MQTT confirmation. These
+manual buttons are separate from automatic tank regulation. Heat pump details
+shows **Pump tank target** and **Tank reheat delta** separately from the UI goal.
+
+UI tank goals are saved locally and exchanged as retained integer state on
+`aquarea_panel/<prefix>/tank_target`. Incoming goals never echo back. Followers
+can edit the shared goal. Only the master applies automatic temperatures.
+If you edit the goal offline, the panel keeps your pending change when MQTT
+reconnects and publishes it once pump feedback is live. An older retained
+message cannot replace it. Later live changes from other panels apply normally.
+The saved goal survives a restart. Pending publication state lasts only until
+the panel exits or restarts.
 
 Pump controls use Panasonic names: **Comfort**, **Efficiency**, **Powerful**
 (Off, 30, 60 or 90 minutes) and **Quiet** (Off, Level 1, 2 or 3).
-**Space heating** switches between Heat+DHW and DHW-only, preserving tank
-operation; it is unavailable in other operating modes. **Curve shift** is
+**Space heating** preserves the current Tank enable state; Off stops only space
+heating. Cooling/Auto modes are left to the pump controller. **Curve shift** is
 available from -5 to +5 K with confirmed water control and weather compensation.
 Unavailable or unknown settings have disabled controls.
 Curve-shift +/- stays available during pending requests, within the -5 to +5 K
@@ -350,7 +393,7 @@ until the final value is confirmed. Connection loss cancels buffered edits.
 
 
 Connect HeishaMon's MQTT publications and command subscription to the selected
-broker before using pump controls. Each button publishes one command under
+broker before using pump controls. The panel sends pump commands under
 `<prefix>/commands/`, with QoS 0 and retain disabled. The panel needs no proxy
 configuration. The saved HTTP address
 is only used for the existing measurement refresh, not for commands.
@@ -589,11 +632,14 @@ The home screen updates from HeishaMon messages on the configured prefix.
 Missing, invalid, offline, or expired readings remain unknown. The settings button
 opens the HeishaMon address and room-topic settings. Tap CV for heating controls.
 
-## Save the HeishaMon address
+## Configure the HeishaMon address
 
 Open **Settings**, enter an IP address or hostname such as `heishamon.local`,
-and select **Save**. Both the on-screen keyboard and desktop keyboard can be
-used. An optional HTTP port is accepted, for example `192.0.2.20:8080`.
+and finish editing with Enter, the keyboard checkmark, or Back. Text fields
+save automatically when editing finishes; switches and topic selections save
+immediately. There are no Save buttons or unsaved-change dialogs. Invalid text
+shows an error and keeps the previous saved setting. Both the on-screen keyboard
+and desktop keyboard can be used. An optional HTTP port is accepted, for example `192.0.2.20:8080`.
 Leaving the address empty disables automatic reads.
 
 After saving, at startup and when selecting **Reload**, the panel reads the data

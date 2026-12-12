@@ -1,5 +1,26 @@
 # Aquarea Panel — development guidelines
 
+## Control and settings review — December 12, 2026
+
+- Configure HeishaMon before loading preferences on all platforms. Configuration
+  clears the model, including its tank goal. Read room and tank state directly
+  from their shared models instead of caching copies in settings snapshots.
+- Only a confirmed automatic CV shutdown can authorize automatic power-on.
+  Revoke that permission on MQTT session or master changes, loss of the known
+  off state or a change away from heat-only mode. Manual Tank Off never grants it.
+- Check autonomous tank writes at scheduling, queuing and dispatch, including
+  restoring the UI goal with independent regulation disabled. Require a live
+  session, DHW enabled, a known pump target, confirmed defrost Off and no known
+  fault. Direct manual tank requests remain a separate API.
+- Serialize the settings worker's tank revision read and save with local edits.
+  Pending local goals win on reconnect. An external retained snapshot can arrive
+  after subscription acknowledgement and the first local publication. Ignore
+  that stale snapshot for this connection while accepting later live updates.
+  Internal broker retain flags describe live writes, not subscription replay.
+- Regression coverage includes tests/test_tank_control.py, tests/test_master.py,
+  tests/test_settings.py and tests/test_mqtt_service.py. Host tests use isolated
+  settings files and local brokers. They do not validate physical boards.
+
 ## Code review follow-up — December 11, 2026
 
 - Removed the unused thermostat interaction option, redundant room snapshots,
@@ -35,10 +56,10 @@
   TOP30=25, TOP31=15 and TOP32=-10 (water at cold/warm outside endpoints).
   These are curve points, not minimum/maximum allowable correction settings.
 
-- Settings now has a shared IP/hostname text field, Save, Reload and a touch
+- Settings now has a shared auto-saving IP/hostname text field, Reload and a touch
   keyboard. Desktop also connects SDL keyboard input through an LVGL group.
 - The latest user instruction supersedes the earlier installer-only HTTP scope:
-  fetch all parameters used by the app on startup, Save and Reload. Use `/json`
+  fetch all parameters used by the app on startup, address changes and Reload. Use `/json`
   to retrieve available readings together, ignoring unrelated values. Request
   missing used parameters individually through `/json?topic=TOP...` or XTOP.
   An absent extra-power block does not trigger six unsupported channel queries.
@@ -876,14 +897,14 @@ Confirmed in two full-data publications:
   that the still-unattempted demand needs its first correction. Serialize pending
   requests and apply changed demand only after confirmation/cancellation/timeout.
 - Manual CV On/Off buttons are disabled while automatic control has valid
-  operating conditions, with Auto shown in both CV views. Target +/- and other
+  operating conditions, with current operating state shown in both CV views. Target +/- and other
   supported controls remain available. Broker shutdown and actual Offline still
   cancel requests; repeated Online and HTTP reset do not. New valid state after
   reconnection may generate a fresh demand request; no old command is replayed.
 - Tests cover strict comparison/equality, saved and MQTT targets, invalid input,
   pump-off/defrost/fault/unsupported-mode guards, no repeated attempts, and room
   changes during pending requests, using only an isolated local broker. Model,
-  settings and both-size GUI tests cover effective target parity and Auto UI.
+  settings and both-size GUI tests cover effective target parity and control UI.
   Do not build firmware, restart the user's app or send live pump commands unless
   requested. This feature has no physical-board or real-pump validation yet.
 
@@ -1039,3 +1060,103 @@ Confirmed in two full-data publications:
   cases cover expired/session-invalidated queued CV requests, a network call
   crossing the deadline, early PUBACK and bounded heartbeats. Desktop build,
   static analysis and host suites passed; no firmware/hardware validation ran.
+
+
+## Independent tank regulation and function controls — December 12, 2026
+
+- The latest correction supersedes all earlier CV/DHW workarounds: no five-minute
+  timer, no measured-minus-one target and no tank preparation around CV changes.
+  `Prevent unnecessary tank heating` remains default Off. Its On/Off buttons
+  live in Tank details, styled like the CV controls; it is absent from Settings.
+  Its `.dhw` / NVS `dhw_delay` storage key stays compatible.
+- The persistent own tank UI goal never follows a HeishaMon target. Invalid or
+  missing preference uses the explicit application default of 55 °C. Both +/-
+  buttons work without MQTT, on followers and during pending commands, within
+  40–75 °C. Settings persists `tank_target` in `.tank` / NVS.
+- The resting operational target is UI goal plus the signed negative DHW delta.
+  For 55 °C and -8 K this is 47 °C. At measured <= threshold, latch heating and
+  send the current UI goal until measured >= that goal once. During heating,
+  goal edits are followed too. Then return to the resting target. Clamp commands
+  to 40–75 °C while keeping the true threshold. Never use measured-minus-one.
+- Observe the cycle on followers, during unrelated command waits and after short
+  transport outages, so one observed upper-goal crossing finishes the cycle.
+  Only the master sends autonomous targets. Require fresh usable inputs and fresh
+  MQTT acknowledgement. Repeated unchanged failed targets are not retried.
+- DHW is enabled only with power On and mode 3/4/5/6/8. Externally disabling DHW
+  prevents all autonomous tank writes and must never cause DHW to be enabled.
+  Keep UI edits available. Validate mode and power again before owned dispatch.
+- Goals use retained `aquarea_panel/<prefix>/tank_target`; native and ESP already
+  subscribe to that namespace. Incoming goals do not echo; the settings worker
+  persists them even with HTTP disabled. Only valid integer goals are accepted.
+- Both CV and Tank open fixed control screens with physical power icons inside
+  the upper right of their reading/arc cards. Back stays at the upper right of
+  the screen. Remove all `/ Auto` UI suffixes.
+  Tank retains +/- under its arc; both sizes use the same layout.
+- Manual function switching preserves the other function. Both Off requires pump
+  power Off. To enable one from both Off, confirm the required operation mode
+  before SetHeatpump=1. CV uses mode 0/3/4 and the exclusive master connection;
+  Tank toggles preserve heating/cooling/Auto and work on followers. Auto-Cool
+  telemetry 7/8 maps to Auto wire commands 2/6 and canonical fresh confirmation.
+- Manual CV Off pauses the room controller until manual On; automatic CV Off with
+  DHW Off can power down and resume CV without enabling DHW. Function transactions
+  cancel on unexpected source mode/power, transport, ownership or room changes.
+  Tank target requests must not block an explicit CV function request.
+- Autonomous tank and CV commands share the ownership socket; explicit Tank
+  function commands use the selected ordinary MQTT transport. Every actual
+  command is non-retained and requires fresh pump feedback. No HTTP writes.
+- UI always shows its own goal; Details separately shows pump target and reheat
+  delta. Tests cover true pointer taps, offline edits, both control screens,
+  cycle latching, master/follower behavior and real-broker function commands.
+  Desktop/host checks do not replace physical board/pump validation.
+
+## Automatic settings persistence — December 12, 2026
+
+- All panel settings save automatically. Topic dropdowns and the tank switch
+  commit on value changes; text fields commit on defocus, Enter/keyboard Ready,
+  or navigation. Do not reconnect or write storage on each text edit. Skip
+  unchanged normalized host/MQTT configurations. Keyboard Cancel restores saved
+  text. Invalid input preserves saved configuration and shows an error.
+- MQTT mode changes apply immediately with a valid address. External without
+  one prompts and keeps the active connection until editing finishes. Internal
+  applies immediately. Save buttons and both unsaved-change dialogs are gone.
+  Back/Reload/MQTT navigation commits a valid HTTP address before continuing.
+- Defocus handlers ignore overlay deletion through separate closing guards.
+  GUI tests cover immediate switch/topic persistence, text editing boundaries,
+  validation, restart/reopen and both screen sizes.
+
+## Tank target buttons — December 12, 2026
+
+- The tank card shares the CV arc geometry and +/- placement. Each press changes
+  the persistent own UI goal by 1 °C. These preferences can be edited offline;
+  the active master applies them via MQTT. No HTTP command path exists.
+- The direct tank command API retains one latest edit during rapid presses,
+  settles for 400 ms and verifies fresh `DHW_Target_Temp` feedback. GUI edits
+  instead use the own goal model. Never roll back that goal on a command timeout
+  or incoming HeishaMon target change. Pump values stay in the shared live model.
+
+
+## Consistent power icons and navigation — December 12, 2026
+
+- Both home cards have compact power icons at their upper right. Their expanded
+  CV/Tank screens use the same icon inside the upper right of the reading/arc card. Icons reflect confirmed actual
+  function state through accent color/checked state; pending sends do not fake it.
+- All secondary screens share one subtle Back button at the far upper right,
+  including Settings, MQTT and diagnostic details. Power icons stay inside their
+  reading cards; they are not part of the Back/navigation row. Remove the old bottom navigation buttons and left-side Back.
+- The settings icon color is the only UI ownership indication. Remove all master,
+  follower and owner-ID labels from control/MQTT screens. Keep ownership checks
+  and console diagnostics, but use neutral text for UI-visible cancellation.
+- GUI tests use pointer taps on home/detail power controls and verify navigation
+  positions in both display sizes without contacting a real heat pump.
+
+
+## Target adjustment row — December 12, 2026
+
+- Center the desired temperature between minus and plus on both home cards and
+  both expanded reading cards. Remove the duplicate Room/Tank target captions,
+  home footer/divider and expanded right-panel copies of the desired target.
+- Keep received pump tank target and reheat threshold labelled separately in the
+  Tank details; these are different values from the user's desired goal.
+- Compact the home cards after removing the footer and keep the metric/status
+  rows aligned below them. GUI tests verify target bounds between both buttons
+  and exercise edits on both display sizes.

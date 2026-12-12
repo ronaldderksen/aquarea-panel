@@ -29,6 +29,7 @@ HARNESS = r'''
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+extern bool panel_master_test_allowed;
 static void *run(void *arg) { (void)arg; panel_mqtt_broker_run(); return NULL; }
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -42,6 +43,10 @@ int main(void) {
         bool ok = true;
         if (sscanf(line, "request %d %d", &action, &value) == 2)
             ok = panel_control_request((panel_cv_action_t)action, value);
+        if (sscanf(line, "workaround %d", &value) == 1) panel_control_set_tank_control(value != 0);
+        if (sscanf(line, "goal %d", &value) == 1) ok = panel_tank_goal_set(value);
+        if (sscanf(line, "tank %d", &value) == 1) ok = panel_control_adjust_tank(value);
+        if (sscanf(line, "master %d", &value) == 1) panel_master_test_allowed = value != 0;
         if (sscanf(line, "curve %d", &value) == 1) ok = panel_control_adjust_curve(value);
         char topic[128];
         if (sscanf(line, "room %127s", topic) == 1) ok = panel_room_select(topic);
@@ -103,6 +108,7 @@ class ControlTest(unittest.TestCase):
         self.addCleanup(self.cleanup)
         self.wait(lambda state: state["available"])
         self.client, self.messages = self.connect()
+        self.feedback("Heatpump_State", "1")
         self.feedback("Heating_Control", "0")
         self.feedback("Quiet_Mode_Level", "0")
         self.feedback("Powerful_Mode_Time", "0")
@@ -156,6 +162,52 @@ class ControlTest(unittest.TestCase):
                          ("panel_test/commands/" + name, str(value).encode(), 0, False))
         self.wait(lambda state: state["busy"] and "Waiting" in state["message"])
         return message
+
+    def test_tank_target_rapid_edits_on_follower_and_fresh_confirmation(self):
+        self.feedback("DHW_Target_Temp", "55")
+        self.command("master 0")
+        time.sleep(.1)
+        self.assertTrue(self.command("tank 1")["ok"])
+        first = self.messages.get(timeout=3)
+        self.assertEqual((first.topic, first.payload, first.retain),
+                         ("panel_test/commands/SetDHWTemp", b"56", False))
+        self.assertTrue(self.command("tank 1")["ok"])
+        self.assertTrue(self.command("tank 1")["ok"])
+        self.assertTrue(self.command("tank -1")["ok"])
+        self.feedback("DHW_Target_Temp", "56")
+        final = self.messages.get(timeout=3)
+        self.assertEqual(final.payload, b"57")
+        self.assertTrue(self.command()["busy"])
+        self.feedback("DHW_Target_Temp", "57")
+        self.wait(lambda state: not state["busy"] and "Confirmed" in state["message"])
+        self.assert_no_commands()
+
+    def test_tank_target_bounds_and_missing_feedback(self):
+        self.assertFalse(self.command("tank 1")["ok"])
+        for value, step in (("40", -1), ("75", 1), ("54.5", 1)):
+            self.feedback("DHW_Target_Temp", value)
+            time.sleep(.05)
+            self.assertFalse(self.command(f"tank {step}")["ok"])
+        self.assertFalse(self.command("request 6 39")["ok"])
+        self.assertFalse(self.command("request 6 76")["ok"])
+        self.assert_no_commands()
+
+    def test_independent_tank_goal_and_cv_switch(self):
+        for name, value in (("Operating_Mode_State", "3"), ("DHW_Temp", "54"),
+                            ("DHW_Target_Temp", "55"), ("DHW_Heat_Delta", "-8"),
+                            ("Heatpump_State", "1"), ("Defrosting_State", "0")):
+            self.feedback(name, value)
+        self.command("goal 55")
+        self.command("workaround 1")
+        message = self.messages.get(timeout=3)
+        self.assertEqual((message.topic, message.payload, message.retain),
+                         ("panel_test/commands/SetDHWTemp", b"47", False))
+        self.feedback("DHW_Target_Temp", "47")
+        self.wait(lambda state: not state["busy"])
+        self.request(5, 4, "SetOperationMode")
+        self.feedback("Operating_Mode_State", "4")
+        self.wait(lambda state: not state["busy"])
+        self.assert_no_commands()
 
     def test_commands_local_nonretained_and_fresh_confirmation(self):
         for action, value, command, topic in (

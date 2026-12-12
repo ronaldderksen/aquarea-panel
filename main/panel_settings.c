@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "panel_settings.h"
+#include "panel_control.h"
 #include "panel_settings_platform.h"
 #include "panel_time.h"
 #include "panel_heishamon.h"
@@ -19,6 +20,8 @@
 
 #define RESPONSE_CAPACITY (64 * 1024)
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+/* Serialize storage with the revision check, without holding the model lock during I/O. */
+static pthread_mutex_t tank_storage_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t worker;
 static atomic_bool stopping;
 static bool started, requested;
@@ -72,6 +75,14 @@ bool panel_settings_normalize_host(const char *input, char *output, size_t capac
 
 void panel_settings_init(void)
 {
+    char tank[8] = "";
+    bool tank_known = panel_settings_tank_load(tank, sizeof(tank)) && strlen(tank) == 2 &&
+        tank[0] >= '4' && tank[0] <= '7' && tank[1] >= '0' && tank[1] <= '9';
+    int tank_value = tank_known ? (tank[0] - '0') * 10 + tank[1] - '0' : 0;
+    panel_tank_goal_restore(tank_known && tank_value <= PANEL_TANK_TARGET_MAX ? tank_value : PANEL_TANK_TARGET_DEFAULT, true);
+    char dhw[8] = "";
+    bool dhw_enabled = panel_settings_dhw_load(dhw, sizeof(dhw)) && !strcmp(dhw, "1");
+    panel_control_set_tank_control(dhw_enabled);
     char mqtt[144] = "", mqtt_host[PANEL_SETTINGS_HOST_MAX + 1];
     int mqtt_port;
     bool mqtt_loaded = panel_settings_mqtt_load(mqtt, sizeof(mqtt));
@@ -106,8 +117,6 @@ void panel_settings_init(void)
     state.mqtt_external = !mqtt_valid || mqtt_external;
     if (mqtt_valid) strcpy(state.mqtt_address, mqtt_address);
     state.mqtt_revision = 1;
-    state.room_target_set = target_valid;
-    state.room_target_tenths = target_valid ? target : 0;
     panel_heishamon_clear_http();
     if (loaded && valid) strcpy(state.host, normalized);
     snprintf(state.status, sizeof(state.status), "%s", !loaded || !valid ?
@@ -165,6 +174,40 @@ bool panel_settings_save_mqtt(bool external, const char *address)
     return true;
 }
 
+bool panel_settings_save_tank_target(int value)
+{
+    if (value < PANEL_TANK_TARGET_MIN || value > PANEL_TANK_TARGET_MAX) return false;
+    char text[8]; snprintf(text, sizeof(text), "%d", value);
+    pthread_mutex_lock(&tank_storage_mutex);
+    bool saved = panel_settings_tank_save(text) && panel_tank_goal_set(value);
+    if (saved) {
+        panel_tank_goal_t goal;
+        panel_tank_goal_snapshot(&goal);
+        if (goal.known && goal.value == value) panel_tank_goal_saved(goal.revision);
+    }
+    pthread_mutex_unlock(&tank_storage_mutex);
+    return saved;
+}
+
+bool panel_settings_adjust_tank_target(int step)
+{
+    if (step != -1 && step != 1) return false;
+    panel_cv_command_snapshot_t control;
+    panel_control_snapshot(&control);
+    return control.tank_target_known && panel_settings_save_tank_target(control.tank_target + step);
+}
+
+bool panel_settings_save_independent_tank_control(bool enabled)
+{
+    if (enabled) {
+        panel_tank_goal_t goal; panel_tank_goal_snapshot(&goal);
+        if (!goal.known && !panel_settings_save_tank_target(PANEL_TANK_TARGET_DEFAULT)) return false;
+    }
+    if (!panel_settings_dhw_save(enabled ? "1" : "0")) return false;
+    panel_control_set_tank_control(enabled);
+    return true;
+}
+
 bool panel_settings_save_target_topic(const char *topic)
 {
     if (!topic || (*topic && !panel_target_topic_valid(topic))) return false;
@@ -178,10 +221,6 @@ bool panel_settings_save_room_target(int tenths)
     char text[16];
     snprintf(text, sizeof(text), "%d", tenths);
     if (!panel_settings_target_save(text)) return false;
-    pthread_mutex_lock(&mutex);
-    state.room_target_set = true;
-    state.room_target_tenths = tenths;
-    pthread_mutex_unlock(&mutex);
     panel_target_local(tenths);
     return true;
 }
@@ -202,8 +241,6 @@ bool panel_settings_save_host(const char *input)
     strcpy(state.host, host);
     ++generation;
     panel_heishamon_clear_http();
-    state.loaded_ms = 0;
-    state.loading = false;
     requested = *host != 0;
     snprintf(state.status, sizeof(state.status), "%s", *host ?
              "Saved; waiting to load settings" : "Saved; automatic reading disabled");
@@ -216,9 +253,7 @@ void panel_settings_reload(void)
     pthread_mutex_lock(&mutex);
     if (*state.host) {
         ++generation;
-        state.loaded_ms = 0;
         requested = true;
-        state.loading = false;
         snprintf(state.status, sizeof(state.status), "Waiting to reload settings");
     }
     pthread_mutex_unlock(&mutex);
@@ -408,9 +443,24 @@ static void *settings_worker(void *argument)
 {
     (void)argument;
     unsigned retry_seconds = 5, retry_version = 0;
-    uint64_t retry_at = 0;
+    uint64_t retry_at = 0, tank_save_retry = 0;
     const struct timespec delay = {.tv_nsec = 100000000};
     while (!panel_settings_cancelled()) {
+        if (panel_now_ms() >= tank_save_retry) {
+            int goal;
+            uint64_t goal_revision;
+            pthread_mutex_lock(&tank_storage_mutex);
+            if (panel_tank_goal_save(&goal, &goal_revision)) {
+                char text[8];
+                snprintf(text, sizeof(text), "%d", goal);
+                if (panel_settings_tank_save(text)) panel_tank_goal_saved(goal_revision);
+                else {
+                    fprintf(stderr, "Cannot save received tank target, retrying in 5 seconds\n");
+                    tank_save_retry = panel_now_ms() + 5000;
+                }
+            }
+            pthread_mutex_unlock(&tank_storage_mutex);
+        }
         char host[PANEL_SETTINGS_HOST_MAX + 1];
         bool wanted[PANEL_HM_PARAMETER_COUNT];
         pthread_mutex_lock(&mutex);
@@ -429,7 +479,6 @@ static void *settings_worker(void *argument)
         }
         if (run) {
             strcpy(host, state.host);
-            state.loading = true;
             snprintf(state.status, sizeof(state.status), "Reading HeishaMon data...");
             requested = false;
         }
@@ -441,10 +490,8 @@ static void *settings_worker(void *argument)
         if (version == generation && !panel_settings_cancelled()) {
             if (result.attempted)
                 panel_heishamon_http_result(result.success && result.readable, panel_now_ms());
-            state.loading = false;
             retry_version = version;
             if (result.success) {
-                if (result.readable) state.loaded_ms = panel_now_ms();
                 snprintf(state.status, sizeof(state.status), "%s", result.readable ? "HeishaMon data refreshed" :
                     result.attempted ? "Used HeishaMon JSON parameters are unavailable" : "HeishaMon data already current via MQTT");
                 retry_at = 0;

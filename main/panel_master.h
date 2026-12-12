@@ -19,6 +19,9 @@ bool panel_master_can_heat(void);
 void panel_master_tick(const char *host, int port);
 void panel_master_stop(void);
 void panel_master_receive(const char *topic, const void *payload, size_t length);
-/* Only the fixed-ID ownership connection may actually send CV commands. */
+/* The fixed-ID ownership connection sends CV and autonomous tank commands. */
 bool panel_master_queue_cv(const char *topic, const char *payload,
                            uint64_t deadline_ms, uint64_t mqtt_generation);
+
+/* Cancel a queued CV command, including dispatch delayed by a heartbeat. */
+void panel_master_cancel_cv(void);

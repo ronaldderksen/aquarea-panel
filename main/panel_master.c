@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "panel_master.h"
 #include "panel_mqtt_lease.h"
-#include "panel_heishamon.h"
+#include "panel_tank.h"
 #include "panel_time.h"
 #include <inttypes.h>
 #include <pthread.h>
@@ -19,8 +19,11 @@
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static panel_master_snapshot_t state;
 static char master_topic[160], fixed_id[24], online[48], offline[48];
-static bool initialized, first_claim = true, lease_started, pending;
+static bool initialized, first_claim = true, lease_started, pending, pending_tank;
 static char pending_topic[160], pending_payload[4];
+static int pending_mode, pending_power;
+static bool pending_power_known;
+static uint64_t command_generation;
 static uint64_t last_owner_ms, next_announce_ms, attempt_deadline, retry_at;
 static uint64_t pending_deadline, pending_session;
 static unsigned jitter_ms;
@@ -104,22 +107,46 @@ void panel_master_receive(const char *topic, const void *payload, size_t length)
     pthread_mutex_unlock(&mutex);
 }
 
+void panel_master_cancel_cv(void)
+{
+    pthread_mutex_lock(&mutex);
+    pending = false;
+    ++command_generation;
+    pthread_mutex_unlock(&mutex);
+}
+
 bool panel_master_queue_cv(const char *topic, const char *payload,
                            uint64_t deadline_ms, uint64_t mqtt_generation)
 {
-    if (!topic || !payload || strlen(topic) >= sizeof(pending_topic) ||
-        (strcmp(payload, "3") && strcmp(payload, "4")) || panel_now_ms() >= deadline_ms) return false;
-    const char *suffix = "/commands/SetOperationMode";
-    size_t length = strlen(topic), ending = strlen(suffix);
-    if (length <= ending || strcmp(topic + length - ending, suffix)) return false;
+    if (!topic || !payload || strlen(topic) >= sizeof(pending_topic) || panel_now_ms() >= deadline_ms) return false;
+    char prefix[PANEL_HEISHAMON_PREFIX_MAX + 1], expected[160];
+    if (!panel_heishamon_prefix(prefix, sizeof(prefix))) return false;
+    snprintf(expected, sizeof(expected), "%s/commands/SetOperationMode", prefix);
+    bool mode = !strcmp(topic, expected);
+    snprintf(expected, sizeof(expected), "%s/commands/SetDHWTemp", prefix);
+    bool tank = !strcmp(topic, expected);
+    snprintf(expected, sizeof(expected), "%s/commands/SetHeatpump", prefix);
+    bool power = !strcmp(topic, expected);
+    if (mode ? (strcmp(payload, "0") && strcmp(payload, "3") && strcmp(payload, "4")) :
+        power ? (strcmp(payload, "0") && strcmp(payload, "1")) :
+        (!tank || strlen(payload) != 2 || payload[0] < '4' || payload[0] > '7' ||
+         payload[1] < '0' || payload[1] > '9' || (payload[0] == '7' && payload[1] > '5'))) return false;
+    panel_hm_snapshot_t model;
+    panel_heishamon_snapshot(panel_now_ms(), &model);
     pthread_mutex_lock(&mutex);
-    bool allowed = state.master && !pending;
+    bool allowed = state.master && !pending && model.mqtt_status == PANEL_HM_LIVE &&
+        model.mqtt_generation == mqtt_generation && model.fields[PANEL_HM_MODE].known && (!tank || panel_tank_write_allowed(&model));
     if (allowed) {
         strcpy(pending_topic, topic);
         strcpy(pending_payload, payload);
         pending_deadline = deadline_ms;
         pending_session = mqtt_generation;
+        pending_mode = (int)model.fields[PANEL_HM_MODE].value;
+        pending_tank = tank;
+        pending_power_known = model.fields[PANEL_HM_POWER_STATE].known;
+        pending_power = (int)model.fields[PANEL_HM_POWER_STATE].value;
         pending = true;
+        ++command_generation;
     }
     pthread_mutex_unlock(&mutex);
     return allowed;
@@ -174,6 +201,11 @@ void panel_master_tick(const char *host, int port)
     last_owner_ms = now;
     char topic[sizeof(pending_topic)], value[sizeof(pending_payload)];
     uint64_t deadline = pending_deadline, session = pending_session, generation = state.generation;
+    int source_mode = pending_mode;
+    bool sends_tank = pending_tank;
+    bool source_power_known = pending_power_known;
+    int source_power = pending_power;
+    uint64_t command_revision = command_generation;
     bool send = pending;
     if (send) { strcpy(topic, pending_topic); strcpy(value, pending_payload); pending = false; }
     pthread_mutex_unlock(&mutex);
@@ -187,9 +219,15 @@ void panel_master_tick(const char *host, int port)
         panel_master_snapshot_t master;
         panel_heishamon_snapshot(now, &model);
         panel_master_snapshot(&master);
+        pthread_mutex_lock(&mutex);
+        bool cancelled = command_generation != command_revision;
+        pthread_mutex_unlock(&mutex);
         /* Dispatch may have waited behind networking. Recheck the original
          * command deadline, MQTT session and ownership immediately before send. */
-        if (now < deadline && model.mqtt_status == PANEL_HM_LIVE && model.mqtt_generation == session &&
+        if (!cancelled && now < deadline && model.mqtt_status == PANEL_HM_LIVE && model.mqtt_generation == session &&
+            model.fields[PANEL_HM_MODE].known && model.fields[PANEL_HM_MODE].value == source_mode &&
+            (!sends_tank || panel_tank_write_allowed(&model)) &&
+            (!source_power_known || (model.fields[PANEL_HM_POWER_STATE].known && model.fields[PANEL_HM_POWER_STATE].value == source_power)) &&
             master.master && master.generation == generation && !panel_mqtt_lease_cv(topic, value))
             panel_master_stop();
     }

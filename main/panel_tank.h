@@ -1,0 +1,25 @@
+#pragma once
+
+#include "panel_heishamon.h"
+#include <string.h>
+
+static inline bool panel_mode_has_tank(int mode)
+{
+    return mode == 3 || mode == 4 || mode == 5 || mode == 6 || mode == 8;
+}
+
+static inline bool panel_tank_on(const panel_hm_snapshot_t *view)
+{
+    const panel_hm_reading_t *fields = view->fields;
+    return fields[PANEL_HM_MODE].known && panel_mode_has_tank((int)fields[PANEL_HM_MODE].value) &&
+           fields[PANEL_HM_POWER_STATE].known && fields[PANEL_HM_POWER_STATE].value == 1;
+}
+
+/* Check both when scheduling an autonomous target and at actual dispatch. */
+static inline bool panel_tank_write_allowed(const panel_hm_snapshot_t *view)
+{
+    return view->mqtt_status == PANEL_HM_LIVE && panel_tank_on(view) &&
+           view->fields[PANEL_HM_TANK_TARGET].known &&
+           view->fields[PANEL_HM_DEFROST].known && view->fields[PANEL_HM_DEFROST].value == 0 &&
+           (!view->error_known || !strcmp(view->error, "No error"));
+}
