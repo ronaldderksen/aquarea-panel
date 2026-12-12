@@ -642,6 +642,17 @@ int main(int argc, char **argv)
         char tank_path[512]; snprintf(tank_path, sizeof(tank_path), "%s.tank.bmp", settings_screenshot);
         screenshot(display, tank_path);
     }
+    receive("main/ThreeWay_Valve_State", "1");
+    receive("main/Compressor_Freq", "39");
+    receive("main/DHW_Temp", "41");
+    panel_control_broker_tick(); refresh();
+    assert(find_text(tank_page, "Heating to the UI target"));
+    receive("main/DHW_Temp", "49");
+    panel_control_broker_tick(); refresh();
+    assert(find_text(tank_page, "Waiting for tank heating to stop"));
+    receive("main/Compressor_Freq", "0");
+    panel_control_broker_tick(); refresh();
+    assert(find_text(tank_page, "Waiting for the reheat threshold"));
     tap_button(pointer, tank_power);
     panel_cv_command_snapshot_t tank_request; panel_control_snapshot(&tank_request);
     assert(tank_request.function_busy && tank_request.tank_on); // No optimistic pump state.

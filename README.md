@@ -343,11 +343,20 @@ command is pending. Values stay within 40–75 °C.
 
 With a UI goal of 55 °C and a DHW delta of -8 K, the resting pump target is
 **47 °C**. When the measured tank reaches **47 °C or lower**, the panel requests
-**55 °C** and stays in that heating phase until the tank reaches the current UI
-goal once. During that phase, +/- changes are also followed by the pump target.
-After reaching the UI goal, the pump target returns to the resting target.
-The pump command is limited to its supported 40–75 °C range; the hysteresis
-threshold itself still uses the full received delta. CV changes have no tank
+**55 °C**. During heating, +/- changes update the requested temperature.
+The panel returns to the resting target only when both conditions hold together.
+
+- The measured tank temperature is at or above the current UI goal.
+- The heat pump has stopped heating the tank. The compressor reads 0 Hz or the
+  three-way valve has switched to the space circuit in a combined operating mode.
+
+The panel waits for valid, current compressor and valve readings. While the tank
+is at the goal and heating continues, Tank details shows **Waiting for tank
+heating to stop**. If the temperature drops below the goal before heating stops,
+the panel waits until both conditions hold again.
+
+The pump command is limited to 40–75 °C. The reheat threshold still uses the
+full received delta. CV changes have no tank
 preparation, timer, temperature adjustment or dependency on tank data.
 
 Only the current master sends autonomous tank targets. If DHW is externally Off,

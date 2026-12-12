@@ -195,6 +195,7 @@ class ControlTest(unittest.TestCase):
     def test_independent_tank_goal_and_cv_switch(self):
         for name, value in (("Operating_Mode_State", "3"), ("DHW_Temp", "54"),
                             ("DHW_Target_Temp", "55"), ("DHW_Heat_Delta", "-8"),
+                            ("ThreeWay_Valve_State", "0"), ("Compressor_Freq", "0"),
                             ("Heatpump_State", "1"), ("Defrosting_State", "0")):
             self.feedback(name, value)
         self.command("goal 55")

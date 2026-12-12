@@ -529,8 +529,7 @@ static void prepare_tank_control(const panel_hm_snapshot_t *view)
         }
         return;
     }
-    /* Observe the hysteresis on followers and during unrelated requests too:
-     * reaching the current UI goal once finishes this heating cycle. */
+    /* Followers and busy panels must observe the end of the cycle too. */
     if (view->mqtt_status != PANEL_HM_LIVE || !view->fields[PANEL_HM_TANK_TEMP].known ||
         !view->fields[PANEL_HM_TANK_DELTA].known) return;
     float measured = view->fields[PANEL_HM_TANK_TEMP].value;
@@ -538,16 +537,24 @@ static void prepare_tank_control(const panel_hm_snapshot_t *view)
     bool previous_heating = tank_control.heating;
     bool changed = !tank_control.initialized || tank_control.mqtt_generation != view->mqtt_generation ||
         tank_control.master_generation != master.generation;
+    const panel_hm_reading_t *fields = view->fields;
+    bool activity_known = fields[PANEL_HM_VALVE].known && fields[PANEL_HM_COMPRESSOR].known;
+    /* The compressor may continue running for space heating after DHW ends.
+     * A space valve reading alone is inconclusive in tank-only mode. */
+    bool stopped = activity_known && tank_ready(view) &&
+        (fields[PANEL_HM_COMPRESSOR].value == 0 ||
+         (fields[PANEL_HM_VALVE].value == 0 && fields[PANEL_HM_MODE].value != 3));
     if (!tank_control.initialized) {
+        /* Startup feedback can arrive in any order. Never assume an idle tank
+         * while waiting for the pump to report an existing heating cycle. */
+        if (measured > threshold && !stopped &&
+            (!activity_known || !tank_ready(view) || fields[PANEL_HM_VALVE].value != 1 ||
+             fields[PANEL_HM_TANK_TARGET].value != goal.value)) return;
         tank_control.initialized = true;
-        tank_control.heating = measured <= threshold ||
-            (view->fields[PANEL_HM_TANK_TARGET].known && view->fields[PANEL_HM_TANK_TARGET].value == goal.value &&
-             measured < goal.value && panel_tank_on(view) &&
-             view->fields[PANEL_HM_VALVE].known && view->fields[PANEL_HM_VALVE].value == 1 &&
-             view->fields[PANEL_HM_COMPRESSOR].known && view->fields[PANEL_HM_COMPRESSOR].value > 0);
+        tank_control.heating = !stopped;
     }
     if (measured <= threshold) tank_control.heating = true;
-    else if (measured >= goal.value) tank_control.heating = false;
+    else if (measured >= goal.value && stopped) tank_control.heating = false;
     bool phase_changed = tank_control.heating != previous_heating;
     if (changed || phase_changed || tank_control.goal_revision != goal.revision) tank_control.attempted = false;
     tank_control.goal_revision = goal.revision;

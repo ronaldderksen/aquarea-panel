@@ -1069,8 +1069,12 @@ static void refresh(lv_timer_t *timer)
         if (field[PANEL_HM_TANK_DELTA].known) snprintf(text, sizeof(text), "%.0f °C", command.tank_target + (double)field[PANEL_HM_TANK_DELTA].value);
         else snprintf(text, sizeof(text), "-- °C");
         set_text(tank_threshold, text);
+        bool reached = field[PANEL_HM_TANK_TEMP].known && field[PANEL_HM_TANK_TEMP].value >= command.tank_target;
         set_text(tank_cycle, !command.functions_known ? "Waiting for pump status" : !command.tank_on ? "Tank is Off" :
-            !command.tank_control ? "Pump controls the tank target" : command.tank_heating ? "Heating to the UI target" : "Waiting for the reheat threshold");
+            !command.tank_control ? "Pump controls the tank target" :
+            !field[PANEL_HM_COMPRESSOR].known || !field[PANEL_HM_VALVE].known ? "Waiting for pump status" :
+            !command.tank_heating ? "Waiting for the reheat threshold" :
+            reached ? "Waiting for tank heating to stop" : "Heating to the UI target");
         for (int i = 0; i < 2; ++i) {
             bool selected = command.tank_control == (bool)i;
             lv_obj_set_style_bg_color(tank_control_buttons[i], lv_color_hex(selected ? 0x203D47 : BORDER), 0);

@@ -158,6 +158,13 @@ int main(int argc, char **argv) {
         assert(panel_control_set_function(false,true)); tick(); expect(1,"SetOperationMode",4); drain_function(); return 0;
     }
     panel_control_set_tank_control(true);
+    if (!strcmp(scenario,"startup_still_heating")) {
+        feedback("DHW_Temp","55"); feedback("Compressor_Freq","bad"); tick();
+        assert(sends==0);
+        feedback("ThreeWay_Valve_State","1"); feedback("Compressor_Freq","42"); tick();
+        assert(sends==0 && state().tank_heating);
+        feedback("Compressor_Freq","0"); tick(); expect(0,"SetDHWTemp",47); return 0;
+    }
     if (!strcmp(scenario,"missing_delta_cv")) {
         feedback("DHW_Heat_Delta","bad"); assert(panel_control_set_function(false,true)); tick();
         expect(0,"SetOperationMode",4); drain_function(); assert(sends==1); return 0;
@@ -200,6 +207,43 @@ int main(int argc, char **argv) {
     if (!strcmp(scenario,"disable")) { panel_control_set_tank_control(false); tick(); expect(1,"SetDHWTemp",55); return 0; }
     feedback("DHW_Temp","47"); tick(); expect(1,"SetDHWTemp",55); confirm();
     feedback("DHW_Temp","50"); tick(); assert(state().tank_heating && sends==2);
+    if (!strcmp(scenario,"stop_at_goal") || !strcmp(scenario,"switch_to_cv") ||
+        !strcmp(scenario,"dip_before_stop") || !strcmp(scenario,"unknown_activity") ||
+        !strcmp(scenario,"defrost_at_goal") || !strcmp(scenario,"stale_activity")) {
+        feedback("ThreeWay_Valve_State","1"); feedback("Compressor_Freq","38"); tick();
+        feedback("DHW_Temp","55"); tick();
+        assert(state().tank_heating && sends==2);
+        if (!strcmp(scenario,"switch_to_cv")) {
+            feedback("Operating_Mode_State","4"); tick();
+            assert(state().tank_heating && sends==2);
+            feedback("ThreeWay_Valve_State","0");
+        } else if (!strcmp(scenario,"dip_before_stop")) {
+            feedback("DHW_Temp","54.5"); feedback("Compressor_Freq","0"); tick();
+            assert(state().tank_heating && sends==2);
+            feedback("DHW_Temp","55");
+        } else if (!strcmp(scenario,"unknown_activity")) {
+            feedback("Compressor_Freq","bad"); tick(); assert(state().tank_heating && sends==2);
+            feedback("ThreeWay_Valve_State","bad"); feedback("Compressor_Freq","0"); tick();
+            assert(state().tank_heating && sends==2);
+            feedback("ThreeWay_Valve_State","1");
+        } else if (!strcmp(scenario,"stale_activity")) {
+            now_ms+=360001;
+            feedback("Operating_Mode_State","3"); feedback("Heatpump_State","1");
+            feedback("DHW_Temp","56"); feedback("DHW_Target_Temp","55");
+            feedback("DHW_Heat_Delta","-8"); feedback("Defrosting_State","0");
+            feedback("Compressor_Freq","0"); tick(); assert(state().tank_heating && sends==2);
+            feedback("ThreeWay_Valve_State","1");
+        } else if (!strcmp(scenario,"defrost_at_goal")) {
+            feedback("Defrosting_State","1"); feedback("Compressor_Freq","0"); tick();
+            assert(state().tank_heating && sends==2);
+            feedback("Defrosting_State","0");
+        } else {
+            feedback("DHW_Temp","56"); tick(); assert(state().tank_heating && sends==2);
+            feedback("Compressor_Freq","0");
+        }
+        tick(); assert(!state().tank_heating); expect(2,"SetDHWTemp",47);
+        confirm(); tick(); assert(sends==3); return 0;
+    }
     if (!strcmp(scenario,"peak_while_busy")) {
         feedback("Quiet_Mode_Level","0"); assert(panel_control_request(PANEL_CV_QUIET,1)); tick(); expect(2,"SetQuietMode",1);
         feedback("DHW_Temp","55"); tick(); assert(!state().tank_heating);
@@ -220,6 +264,8 @@ int main(int argc, char **argv) {
 }
 '''
 SCENARIOS = ("manual_tank_off_no_restart", "resume_after_disconnect", "resume_after_handover",
+             "startup_still_heating", "stop_at_goal", "switch_to_cv", "dip_before_stop",
+             "unknown_activity", "defrost_at_goal", "stale_activity",
              "guard_goal", "guard_restore", "offline_goal",
              "idle", "cycle_ui_follows", "peak_while_busy", "follower_observes_peak", "cv_independent", "cv_preempts_pending",
              "missing_delta_cv", "external_off", "external_power_off", "follower", "minimum", "rapid_goals", "timeout", "handover", "offline", "disable",

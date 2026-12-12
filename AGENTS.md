@@ -1075,11 +1075,16 @@ Confirmed in two full-data publications:
   40–75 °C. Settings persists `tank_target` in `.tank` / NVS.
 - The resting operational target is UI goal plus the signed negative DHW delta.
   For 55 °C and -8 K this is 47 °C. At measured <= threshold, latch heating and
-  send the current UI goal until measured >= that goal once. During heating,
-  goal edits are followed too. Then return to the resting target. Clamp commands
-  to 40–75 °C while keeping the true threshold. Never use measured-minus-one.
+  follow changes to the current UI goal. Clamp commands to 40–75 °C while
+  keeping the true threshold. Never use measured-minus-one.
+- Finish a heating cycle only when TOP10 >= the current UI goal and tank heating
+  has stopped in the same live snapshot. Require fresh TOP8 and TOP20. Accept
+  compressor 0 Hz or the space valve position in a combined mode. Defrost,
+  known faults and missing feedback cannot complete the cycle. A prior peak
+  does not count if the temperature has since fallen below the goal.
 - Observe the cycle on followers, during unrelated command waits and after short
-  transport outages, so one observed upper-goal crossing finishes the cycle.
+  transport outages. On startup, wait for activity feedback before lowering the
+  target, including when the measured temperature already exceeds the goal.
   Only the master sends autonomous targets. Require fresh usable inputs and fresh
   MQTT acknowledgement. Repeated unchanged failed targets are not retried.
 - DHW is enabled only with power On and mode 3/4/5/6/8. Externally disabling DHW
